@@ -443,17 +443,20 @@ unsafe fn live_icon(base: HICON) -> Option<HICON> {
     r
 }
 
-/// Sağ alta nokta koyar (BGRA); çevresindeki boşluk onu simgeden ayırır.
+/// Sağ alt köşeye küçük bir nokta koyar (BGRA); ortadaki işarete değmez.
 fn red_dot(px: &mut [[u8; 4]], w: usize) {
-    let r = w as f32 * 0.25;
+    let r = w as f32 * 0.14;
     let c = w as f32 - r;
     for (i, p) in px.iter_mut().enumerate() {
         let d = ((i % w) as f32 + 0.5 - c).hypot((i / w) as f32 + 0.5 - c);
         let dot = (r - d + 0.5).clamp(0.0, 1.0);
         if dot > 0.0 {
-            *p = [67, 63, 242, (dot * 255.0) as u8];
-        } else {
-            p[3] = (p[3] as f32 * (d - r - w as f32 * 0.07).clamp(0.0, 1.0)) as u8;
+            // Kenarı alttaki renkle karışır; simgenin dışında kalan yarı saydam olur
+            let a = p[3] as f32 / 255.0 * (1.0 - dot);
+            for (v, red) in p.iter_mut().zip([67.0, 63.0, 242.0]) {
+                *v = ((*v as f32 * a + red * dot) / (a + dot)) as u8;
+            }
+            p[3] = ((a + dot) * 255.0) as u8;
         }
     }
 }
@@ -654,7 +657,9 @@ mod tests {
     fn recording_dot_sits_in_the_corner() {
         let mut p = vec![[255u8; 4]; 256];
         red_dot(&mut p, 16);
-        assert_eq!((p[0], p[12 * 16 + 12]), ([255; 4], [67, 63, 242, 255]));
+        assert_eq!((p[0], p[13 * 16 + 13]), ([255; 4], [67, 63, 242, 255]));
+        // Ortadaki işaret açıkta kalır
+        assert!((0..256).filter(|i| i % 16 < 11 || i / 16 < 11).all(|i| p[i] == [255; 4]));
     }
     #[test]
     fn engine_follows_the_chosen_mode() {
