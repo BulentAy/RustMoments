@@ -70,7 +70,7 @@ pub struct MetaStore {
 fn file() -> PathBuf {
     config_dir().join("clips.json")
 }
-fn key(p: &Path) -> String {
+pub fn key(p: &Path) -> String {
     p.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
@@ -91,7 +91,7 @@ impl MetaStore {
     }
 
     /// Başka programdan aktarılan bilgiler bir kez alınır; var olan kayıtlar değişmez.
-    fn import(&mut self) {
+    pub fn import(&mut self) {
         let f = config_dir().join("aktar.json");
         let Ok(b) = std::fs::read(&f) else { return };
         match serde_json::from_slice::<BTreeMap<String, Meta>>(&b) {

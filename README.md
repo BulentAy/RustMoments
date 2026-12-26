@@ -15,6 +15,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 - **Discord'da paylaşır.** Klibi istediğin boyuta küçültüp panoya koyar ya da eklediğin kanala doğrudan gönderir.
 - **Klipleri düzenli tutar.** Oyuna göre süzme, arama, favoriler. Kesilen klipler ve son izlenen klip listede belli olur.
 - **Mikrofonu temizler.** Gürültü azaltma ve ses ayarları içinde gelir.
+- **SteelSeries kliplerini aktarır.** SteelSeries Moments'taki klipler oyunları, tarihleri, kırpmaları ve ses ayarlarıyla gelir. Asılları olduğu gibi kalır.
 - **Kendini günceller.** Yeni sürümler arka planda iner.
 
 ## Kurulum
@@ -26,6 +27,10 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 Windows 10 (2004) ya da daha yenisi gerekir, yönetici izni gerekmez. Program dijital olarak imzalı olmadığı için Windows ilk açılışta "Windows kişisel bilgisayarınızı korudu" uyarısı gösterebilir.
 
 Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kapatsan da kayıt sürer. Tamamen kapatmak için simgeye sağ tıkla.
+
+## SteelSeries kliplerini aktarma
+
+Kayıt ayarları > Genel > **Klipleri aktar**. Aynı diskteki klipler ek yer kaplamaz, başka diskteyse kopyalanır. Yeniden çalıştırırsan yalnızca yeni klipler gelir. Klibe SteelSeries'te eklenmiş yazılar aktarılmaz.
 
 ## Güncelleme
 
@@ -67,3 +72,7 @@ Arkadaşlara gönderilecek kurulum dosyası (`RustMoment-Setup.exe`): `paketle.p
 
 Arayüz denemeleri için: `cargo build --profile fast --features uitest`
 (`RUSTMOMENT_HOME` ayrı bir veri klasörü, `RUSTMOMENT_BACKGROUND=1` gizli pencere kullanır.)
+
+## Not
+
+RustMoment bağımsız bir projedir. SteelSeries ya da Discord ile bağlantılı değildir, onlar tarafından onaylanmamıştır. Adı geçen markalar sahiplerine aittir.

@@ -6,6 +6,7 @@ use crate::discord;
 use crate::media::export::{export, Edit, Opts};
 use crate::media::mp4::probe;
 use crate::util::{fmt_size, fmt_time, sanitize, unique_path, Res};
+use crate::steelseries::{self, Found};
 use egui::*;
 use std::path::{Path, PathBuf};
 use windows::core::HSTRING;
@@ -46,6 +47,8 @@ pub enum Dialog {
     Rename { path: PathBuf, name: String },
     Delete(PathBuf),
     Webhook { name: String, url: String, err: String },
+    /// SteelSeries kliplerini aktar
+    Import(Option<Found>),
 }
 
 /// Klasör ya da .exe seçtirir (kendi iş parçacığında çağrılır).
@@ -160,6 +163,33 @@ impl App {
                         self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
                     }
                     keep = !ok && !no;
+                }
+                Dialog::Import(f) => {
+                    let Some(x) = f else { return };
+                    ui.label(strong("SteelSeries klipleri aktarılsın mı?", 20.0));
+                    ui.label(format!("{} klip bulundu ({}).", x.len(), fmt_size(x.bytes)));
+                    ui.label(dim("Oyunlarına göre ayrılır; tarihleri, kırpmaları ve ses ayarları da gelir. SteelSeries'teki asılları olduğu gibi kalır."));
+                    if x.already > 0 {
+                        ui.label(dim(format!("{} klip zaten burada, yeniden aktarılmaz.", x.already)));
+                    }
+                    if !x.copy {
+                        ui.label(dim("Aynı diskte oldukları için ek yer kaplamaz."));
+                    } else if x.fits() {
+                        ui.label(dim(format!("Klip klasörün başka diskte olduğu için kopyalanır; {} boş yerin var.", fmt_size(x.free))));
+                    } else {
+                        ui.colored_label(ORANGE, format!("Kopyalamak için yer yetmiyor: {} boş. Klip klasörünü SteelSeries kliplerinin olduğu diske alırsan yer gerekmez.", fmt_size(x.free)));
+                    }
+                    let (ok, no) = footer(ui, "Aktar", ACCENT, x.fits());
+                    if ok {
+                        if self.job.is_some() {
+                            self.note("Önce süren işin bitmesini bekleyin", true);
+                        } else if let Some(x) = f.take() {
+                            let dir = PathBuf::from(&self.cfg.clips_dir);
+                            self.run_job("SteelSeries klipleri aktarılıyor", move |pr| steelseries::import(x, &dir, pr));
+                            keep = false;
+                        }
+                    }
+                    keep &= !no;
                 }
                 Dialog::Webhook { name, url, err } => {
                     ui.label(strong("Discord kanalı ekle", 20.0));

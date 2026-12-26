@@ -6,6 +6,7 @@ pub mod engine;
 pub mod install;
 pub mod ipc;
 pub mod media;
+pub mod steelseries;
 pub mod ui;
 pub mod update;
 pub mod util;

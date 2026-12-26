@@ -63,6 +63,9 @@ pub struct App {
     pub status: Status,
     pub alive: bool,
     alive_at: Instant,
+    pub finding: Option<Receiver<Res<crate::steelseries::Found>>>,
+    /// Bu bilgisayarda SteelSeries Moments var
+    pub steelseries: bool,
     /// İndirilmiş, yeniden başlatmayı bekleyen sürüm
     fresh: Option<String>,
     /// Yeni sürümle yeniden başlatılsın
@@ -129,6 +132,8 @@ impl App {
             status: Status::default(),
             alive: true,
             alive_at: Instant::now(),
+            finding: None,
+            steelseries: crate::steelseries::present(),
             fresh: None,
             renew: false,
             page,
@@ -174,6 +179,7 @@ impl App {
         if let Some(j) = self.job.take() {
             j.pr.cancel.store(true, Ordering::Relaxed);
             let _ = j.rx.recv_timeout(Duration::from_secs(5));
+            self.meta.import();
         }
         if let Some(e) = self.editor.take() {
             self.keep_edit(&e);
@@ -214,6 +220,20 @@ impl App {
             c.request_repaint();
         });
         self.job = Some(Job { label: label.into(), pr, rx, share: None });
+    }
+
+    /// SteelSeries kliplerini arka planda arar; bulununca onay penceresi açılır.
+    pub fn find_steelseries(&mut self) {
+        if self.finding.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let (d, c) = (PathBuf::from(&self.cfg.clips_dir), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::steelseries::find(&d));
+            c.request_repaint();
+        });
+        self.finding = Some(rx);
     }
 
     pub fn pick(&mut self, what: Pick) {
@@ -300,7 +320,16 @@ impl App {
                 }
                 Err(e) => self.note(e, true),
             }
+            self.meta.import();
             self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
+        }
+        if let Some(r) = self.finding.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.finding = None;
+            match r {
+                Ok(f) if f.is_empty() => self.note(format!("{} SteelSeries klibinin hepsi zaten burada", f.already), false),
+                Ok(f) => self.dialog = Some(super::dialogs::Dialog::Import(Some(f))),
+                Err(e) => self.note(e, true),
+            }
         }
         if let Some((w, p)) = self.picker.as_ref().and_then(|(w, r)| r.try_recv().ok().map(|p| (*w, p))) {
             self.picker = None;

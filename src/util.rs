@@ -61,6 +61,9 @@ pub fn config_dir() -> PathBuf {
 pub fn cache_dir() -> PathBuf {
     ensured(home().map(|h| h.join("cache")).unwrap_or_else(|| known(&FOLDERID_LocalAppData).join("RustMoment")))
 }
+pub fn videos_dir() -> PathBuf {
+    known(&FOLDERID_Videos)
+}
 pub fn default_clips_dir() -> PathBuf {
     home().map(|h| h.join("clips")).unwrap_or_else(|| known(&FOLDERID_Videos).join("RustMoment"))
 }

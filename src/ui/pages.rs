@@ -298,6 +298,12 @@ impl App {
             if self.lib.clips.is_empty() {
                 ui.label(strong("Henüz klip yok", 18.0));
                 ui.label(dim(format!("Bir oyun aç; RustMoment onu kendiliğinden algılar.\nGüzel bir an yaşayınca {} tuşuna bas, son {} saniye buraya kaydedilir.", self.cfg.hotkey_clip.label(), self.cfg.clip_seconds)));
+                if self.steelseries {
+                    ui.add_space(14.0);
+                    if button(ui, ic::FOLDER, "SteelSeries kliplerimi aktar", Some(ACCENT), self.finding.is_none() && self.job.is_none()).clicked() {
+                        self.find_steelseries();
+                    }
+                }
             } else {
                 ui.label(strong("Eşleşen klip yok", 18.0));
             }
@@ -408,6 +414,11 @@ impl App {
                 row(ui, "Klip klasörü", &dir, |ui| {
                     if button(ui, ic::FOLDER, "Değiştir", None, true).clicked() {
                         self.pick(Pick::ClipsDir);
+                    }
+                });
+                row(ui, "SteelSeries Moments", if self.steelseries { "Oradaki kliplerini buraya getir; asılları yerinde kalır" } else { "Bu bilgisayarda bulunamadı" }, |ui| {
+                    if button(ui, ic::FOLDER, if self.finding.is_some() { "Aranıyor…" } else { "Klipleri aktar" }, None, self.steelseries && self.finding.is_none() && self.job.is_none()).clicked() {
+                        self.find_steelseries();
                     }
                 });
                 row(ui, "Windows ile başlat", "Yalnızca hafif arka plan servisi açılır", |ui| toggle(ui, &mut self.cfg.autostart));

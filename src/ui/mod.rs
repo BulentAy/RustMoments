@@ -3,7 +3,7 @@ mod app;
 mod dialogs;
 mod editor;
 mod library;
-mod meta;
+pub mod meta;
 mod mic;
 mod painter;
 mod pages;
