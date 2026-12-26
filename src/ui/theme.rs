@@ -21,6 +21,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(88, 101, 242);
 pub const GREEN: Color32 = Color32::from_rgb(62, 190, 134);
 pub const ORANGE: Color32 = Color32::from_rgb(245, 176, 65);
 pub const RED: Color32 = Color32::from_rgb(237, 66, 69);
+/// Logonun kırmızısı
+pub const BRAND: Color32 = Color32::from_rgb(225, 29, 55);
 /// Favori yıldızı
 pub const GOLD: Color32 = Color32::from_rgb(236, 196, 96);
 /// Klip şeridinin çerçevesi ve tutamakları
@@ -165,16 +167,34 @@ pub fn chevron(p: &Painter, c: Pos2, a: f32, col: Color32) {
     p.add(Shape::line(vec![q(-4.5, -2.0), q(0.0, 2.5), q(4.5, -2.0)], Stroke::new(1.8_f32, col)));
 }
 
-/// Beyaz logo; `turn` 0..1 oku bir tur döndürür
+/// Ejder gözü logosu (assets/icon.svg ile aynı çizim); `turn` 0..1 gözü bir kez kırptırır
 pub fn logo(p: &Painter, r: Rect, turn: f32) {
-    let (c, k) = (r.center(), r.width() / 34.0);
-    p.rect_filled(r, 10.0 * k, Color32::WHITE);
-    let a = turn * std::f32::consts::TAU;
-    let at = |t: f32, d: f32| c + vec2(t.cos(), t.sin()) * d * k;
-    p.add(Shape::line((0..=28).map(|i| at(a - 0.35 + i as f32 / 28.0 * 4.95, 8.8)).collect(), Stroke::new(2.8 * k, INPUT)));
-    let e = a - 0.35;
-    p.add(Shape::convex_polygon(vec![at(e, 5.2), at(e, 13.0), at(e - 0.72, 9.4)], INPUT, Stroke::NONE));
-    p.add(Shape::convex_polygon(vec![c + vec2(-2.4, -4.2) * k, c + vec2(4.8, 0.0) * k, c + vec2(-2.4, 4.2) * k], INPUT, Stroke::NONE));
+    let k = r.width() / 64.0;
+    p.rect_filled(r, 15.0 * k, BRAND);
+    eye(p, r.min, k, Color32::WHITE, BRAND, turn, Vec2::ZERO);
+}
+
+/// Logodaki göz: `o` 64'lük çizimin sol üstü, `k` ölçeği, `look` irisin kayması
+pub fn eye(p: &Painter, o: Pos2, k: f32, white: Color32, iris: Color32, turn: f32, look: Vec2) {
+    let open = (1.0 - (turn.clamp(0.0, 1.0) * std::f32::consts::PI).sin()).max(0.06);
+    let at = |x: f32, y: f32| o + vec2(x, 32.0 + (y - 32.0) * open) * k;
+    // Uç noktaları verilen iki eğriden kapalı bir şekil
+    let blob = |c: [[f32; 2]; 6], d: Vec2| {
+        let c = c.map(|[x, y]| [x + d.x, y + d.y]);
+        let half = |a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]| {
+            (0..16).map(move |i| {
+                let (t, u) = (i as f32 / 16.0, 1.0 - i as f32 / 16.0);
+                let q = |n: usize| u * u * u * a[n] + 3.0 * u * u * t * b[n] + 3.0 * u * t * t * c[n] + t * t * t * d[n];
+                at(q(0), q(1))
+            })
+        };
+        let v = half(c[0], c[1], c[2], c[3]).chain(half(c[3], c[4], c[5], c[0])).collect();
+        p.add(Shape::convex_polygon(v, white, Stroke::NONE));
+    };
+    blob([[4.0, 34.0], [14.0, 14.0], [46.0, 12.0], [60.0, 28.0], [52.0, 50.0], [20.0, 54.0]], Vec2::ZERO);
+    let ring = (0..40).map(|i| (i as f32 / 40.0 * std::f32::consts::TAU).sin_cos()).map(|(y, x)| at(33.0 + look.x + 13.0 * x, 32.0 + look.y + 13.0 * y)).collect();
+    p.add(Shape::convex_polygon(ring, iris, Stroke::NONE));
+    blob([[33.0, 20.0], [37.5, 27.0], [37.5, 37.0], [33.0, 44.0], [28.5, 37.0], [28.5, 27.0]], look);
 }
 
 pub mod ic {

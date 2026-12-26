@@ -9,7 +9,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 ## Neler yapar
 
 - **Oyunu kendisi algılar.** Oyun açılınca kayda hazırlanır, kapanınca durur. İstersen tüm ekranı da yakalar.
-- **Son anları klip yapar.** Kısayola basınca son 10 saniye ile 10 dakika arası kaydedilir. Uzun kayıt için ayrı bir tuş var. Kısayollar oyunda Ctrl ya da Shift basılıyken de çalışır. Kayıt alınırken saatin yanındaki simgede kırmızı nokta görünür.
+- **Son anları klip yapar.** Kısayola basınca son 10 saniye ile 10 dakika arası kaydedilir. Uzun kayıt için ayrı bir tuş var. Kısayollar oyunda Ctrl ya da Shift basılıyken de çalışır. Kayıt alınırken saatin yanındaki simgede beyaz nokta görünür.
 - **Sesleri ayrı tutar.** Oyun sesi, sohbet (Discord, TeamSpeak, Mumble) ve mikrofon ayrı kanallardadır. Kayıttan sonra her birini kısabilir ya da kapatabilirsin.
 - **Klibi düzenler.** Kırpma, bölme, aradan parça silme, yazı ekleme ve 9:16 gibi tuval boyutları. Göstermek istemediğin yerleri resimle ya da düz renk kutuyla kapatabilirsin. Asıl dosya değişmez.
 - **Montaj yapar.** Klipler sayfasında **Montaj**'a basıp klipleri seç. Program en hareketli anları bulup sade ya da sinematik biçimde birleştirir. Dosya oluşturmadan önce canlı izler; sahneleri çıkarır, sıralar ya da başka bir anla değiştirirsin. Kırptığın klipler kırptığın hâliyle girer. İstersen müzik eklersin; sahneler vuruşlarına oturur.

@@ -107,8 +107,8 @@ pub struct App {
     /// Açık pencerenin türü ve açılış anı; kapanınca kaybolurken çizilen yeri
     pub dialog_at: Option<(std::mem::Discriminant<Dialog>, Instant)>,
     pub ghost: Option<(Rect, Instant)>,
-    /// Logo dönüşünün başlangıcı
-    spin: Instant,
+    /// Logodaki gözün son kırpılışı
+    blink: Instant,
 }
 
 impl App {
@@ -173,7 +173,7 @@ impl App {
             close_warned: None,
             dialog_at: None,
             ghost: None,
-            spin: Instant::now(),
+            blink: Instant::now(),
         }
     }
 
@@ -421,7 +421,7 @@ impl App {
         } else if self.montage_open {
             self.montage_ui(ctx);
         } else {
-            SidePanel::left("nav").exact_width(92.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(SIDE).inner_margin(Margin::symmetric(10, 16))).show(ctx, |ui| self.nav(ui));
+            SidePanel::left("nav").exact_width(200.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(SIDE).inner_margin(Margin::symmetric(10, 16))).show(ctx, |ui| self.nav(ui));
             CentralPanel::default().frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 28, right: 16, top: 22, bottom: 0 })).show(ctx, |ui| {
                 // Her sayfanın kaydırma konumu kendine ait
                 ui.push_id(self.page as usize, |ui| match self.page {
@@ -445,41 +445,48 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(if fast { 100 } else { 1000 }));
     }
 
-    /// Dar sol menü: simge, altında adı
+    /// Sol menü: logo ve ad, sayfalar; altta fareye bakan büyük göz
     fn nav(&mut self, ui: &mut Ui) {
+        let all = ui.max_rect().expand2(vec2(10.0, 16.0));
         let w = ui.available_width();
         let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
-        if resp.clicked() || resp.hovered() && self.spin.elapsed() > Duration::from_secs(2) {
-            self.spin = Instant::now();
+        if resp.clicked() || resp.hovered() && self.blink.elapsed() > Duration::from_secs(2) {
+            self.blink = Instant::now();
         }
-        logo(ui.painter(), Rect::from_center_size(r.center(), vec2(40.0, 40.0)), ease(ui.ctx(), self.spin, 0.1, 0.9));
-        ui.add_space(14.0);
-        ui.spacing_mut().item_spacing.y = 6.0;
-        let pages = [
-            (Page::Clips, ic::CLIPS, "Klipler", Color32::from_rgb(134, 146, 255)),
-            (Page::Capture, ic::CAPTURE, "Kayıt", Color32::from_rgb(244, 104, 104)),
-            (Page::Mic, ic::VOLUME, "Ses", Color32::from_rgb(66, 200, 142)),
-            (Page::Games, ic::GAME, "Oyunlar", ORANGE),
-        ];
+        let blink = ease(ui.ctx(), self.blink, 0.1, 0.9);
+        logo(ui.painter(), Rect::from_min_size(r.min + vec2(4.0, 3.0), vec2(38.0, 38.0)), blink);
+        ui.painter().text(r.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, "RustMoment", FontId::new(17.0, semi()), TEXT);
+        ui.add_space(16.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let pages = [(Page::Clips, ic::CLIPS, "Klipler"), (Page::Capture, ic::CAPTURE, "Kayıt"), (Page::Mic, ic::VOLUME, "Ses"), (Page::Games, ic::GAME, "Oyunlar")];
         // Seçim zemini sayfadan sayfaya kayar
         let top = ui.cursor().min;
-        let h = 66.0;
+        let h = 46.0;
         let now = pages.iter().position(|p| p.0 == self.page).unwrap_or(0) as f32;
-        let y = follow(ui.ctx(), Id::new("nav-secim"), now * (h + 6.0), 20.0);
-        ui.painter().rect_filled(Rect::from_min_size(top + vec2(0.0, y), vec2(w, h)), 14, CARD_HI);
-        for (p, i, t, tint) in pages {
+        let y = follow(ui.ctx(), Id::new("nav-secim"), now * (h + 4.0), 20.0);
+        let sel = Rect::from_min_size(top + vec2(0.0, y), vec2(w, h));
+        ui.painter().rect_filled(sel, 8, SIDE.lerp_to_gamma(BRAND, 0.26));
+        ui.painter().rect_filled(Rect::from_min_size(sel.min + vec2(0.0, 9.0), vec2(4.0, h - 18.0)), 2, BRAND);
+        for (p, i, t) in pages {
             let on = self.page == p;
             let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             let resp = sure(resp);
             resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, t));
             let (s, v) = (hot(ui.ctx(), resp.id, on, 0.2), hot(ui.ctx(), resp.id.with("ust"), resp.hovered(), 0.14));
-            ui.painter().rect_filled(r, 14, CARD.gamma_multiply(v * (1.0 - s)));
-            ui.painter().text(r.center_top() + vec2(0.0, 26.0 - 1.5 * v), Align2::CENTER_CENTER, i, FontId::new(22.0, icons()), tint);
-            ui.painter().text(r.center_bottom() - vec2(0.0, 15.0), Align2::CENTER_CENTER, t, FontId::new(12.5, semi()), DIM.lerp_to_gamma(TEXT, s.max(v)));
+            ui.painter().rect_filled(r, 8, CARD_HI.gamma_multiply(v * (1.0 - s)));
+            let text = DIM.lerp_to_gamma(TEXT, s.max(v));
+            ui.painter().text(r.left_center() + vec2(28.0, 0.0), Align2::CENTER_CENTER, i, FontId::new(20.0, icons()), text.lerp_to_gamma(Color32::from_rgb(255, 107, 125), s));
+            ui.painter().text(r.left_center() + vec2(52.0 + 2.0 * v * (1.0 - s), 0.0), Align2::LEFT_CENTER, t, FontId::new(14.5, semi()), text);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
                 self.go(p);
             }
         }
+        // Süs: tıklanmaz, panelin altında ortalı durur
+        let k = 2.7;
+        let o = pos2(all.center().x - 32.0 * k, all.bottom() - 30.0 - 47.0 * k);
+        let to = ui.ctx().pointer_latest_pos().map_or(Vec2::ZERO, |m| (m - (o + vec2(33.0, 32.0) * k)) / 90.0).clamp(vec2(-4.0, -1.0), vec2(4.0, 1.0));
+        let look = vec2(follow(ui.ctx(), Id::new("goz-x"), to.x, 9.0), follow(ui.ctx(), Id::new("goz-y"), to.y, 9.0));
+        eye(ui.painter(), o, k, SIDE.lerp_to_gamma(BRAND, 0.5), SIDE, blink, look);
     }
 
     /// Klipler sayfasının üstündeki süzgeçler: hepsi, favoriler ve sığdığı kadar oyun; kalanı menüde

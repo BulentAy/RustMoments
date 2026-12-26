@@ -420,7 +420,7 @@ fn tray(hwnd: HWND, op: NOTIFY_ICON_MESSAGE, s: &Status) {
     }
 }
 
-/// Kayıt alınırken gösterilen simge: köşesinde kırmızı nokta
+/// Kayıt alınırken gösterilen simge: köşesinde beyaz nokta
 unsafe fn live_icon(base: HICON) -> Option<HICON> {
     let mut i = ICONINFO::default();
     GetIconInfo(base, &mut i).ok()?;
@@ -432,7 +432,7 @@ unsafe fn live_icon(base: HICON) -> Option<HICON> {
     let dc = GetDC(None);
     let mut r = None;
     if w > 0 && GetDIBits(dc, i.hbmColor, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS) == h {
-        red_dot(&mut px, w as usize);
+        live_dot(&mut px, w as usize);
         if SetDIBits(Some(dc), i.hbmColor, 0, h as u32, px.as_ptr() as _, &bi, DIB_RGB_COLORS) == h {
             r = CreateIconIndirect(&i).ok();
         }
@@ -443,18 +443,18 @@ unsafe fn live_icon(base: HICON) -> Option<HICON> {
     r
 }
 
-/// Sağ alt köşeye küçük bir nokta koyar (BGRA); ortadaki işarete değmez.
-fn red_dot(px: &mut [[u8; 4]], w: usize) {
-    let r = w as f32 * 0.14;
-    let c = w as f32 - r;
+/// Sağ alt köşeye küçük beyaz bir nokta koyar (BGRA); kırmızı zeminde kalır, göze değmez.
+fn live_dot(px: &mut [[u8; 4]], w: usize) {
+    let r = w as f32 * 0.13;
+    let c = w as f32 - r * 1.15;
     for (i, p) in px.iter_mut().enumerate() {
         let d = ((i % w) as f32 + 0.5 - c).hypot((i / w) as f32 + 0.5 - c);
         let dot = (r - d + 0.5).clamp(0.0, 1.0);
         if dot > 0.0 {
             // Kenarı alttaki renkle karışır; simgenin dışında kalan yarı saydam olur
             let a = p[3] as f32 / 255.0 * (1.0 - dot);
-            for (v, red) in p.iter_mut().zip([67.0, 63.0, 242.0]) {
-                *v = ((*v as f32 * a + red * dot) / (a + dot)) as u8;
+            for v in &mut p[..3] {
+                *v = ((*v as f32 * a + 255.0 * dot) / (a + dot)) as u8;
             }
             p[3] = ((a + dot) * 255.0) as u8;
         }
@@ -661,11 +661,11 @@ mod tests {
     }
     #[test]
     fn recording_dot_sits_in_the_corner() {
-        let mut p = vec![[255u8; 4]; 256];
-        red_dot(&mut p, 16);
-        assert_eq!((p[0], p[13 * 16 + 13]), ([255; 4], [67, 63, 242, 255]));
-        // Ortadaki işaret açıkta kalır
-        assert!((0..256).filter(|i| i % 16 < 11 || i / 16 < 11).all(|i| p[i] == [255; 4]));
+        let mut p = vec![[55u8, 29, 225, 255]; 256];
+        live_dot(&mut p, 16);
+        assert_eq!((p[0], p[13 * 16 + 13]), ([55, 29, 225, 255], [255; 4]));
+        // Göz açıkta kalır
+        assert!((0..256).filter(|i| i % 16 < 11 || i / 16 < 11).all(|i| p[i] == [55, 29, 225, 255]));
     }
     #[test]
     fn engine_follows_the_chosen_mode() {
