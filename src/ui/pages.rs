@@ -389,6 +389,20 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(key, adv));
             });
             card(ui, |ui| {
+                ui.label(strong("Klip alınca", 16.0));
+                row(ui, "“Klip alındı” yazısı", "Ekranın sağ üstünde kısa süre görünür; videoya girmez", |ui| toggle(ui, &mut self.cfg.overlay));
+                row(ui, "Ses çal", "Kapatırsan klip sessizce alınır", |ui| toggle(ui, &mut self.cfg.sound));
+            });
+            card(ui, |ui| {
+                ui.label(strong("Güncelleme", 16.0));
+                row(ui, "Otomatik güncelle", "Kapatırsan yeni sürüm yalnızca sen denetleyince iner", |ui| toggle(ui, &mut self.cfg.auto_update));
+                row(ui, "Güncelleme denetle", &format!("Şu anki sürüm {}", crate::update::VERSION), |ui| {
+                    if button(ui, ic::REFRESH, "Şimdi denetle", None, self.job.is_none()).clicked() {
+                        self.run_job("Güncelleme denetleniyor", |_| Ok(crate::update::check()?.map_or("Program güncel".into(), |v| format!("Sürüm {v} indi. Klipler sayfasından yeniden başlat"))));
+                    }
+                });
+            });
+            card(ui, |ui| {
                 ui.label(strong("Genel", 16.0));
                 let dir = self.cfg.clips_dir.clone();
                 row(ui, "Klip klasörü", &dir, |ui| {
@@ -396,15 +410,7 @@ impl App {
                         self.pick(Pick::ClipsDir);
                     }
                 });
-                row(ui, "Oyun içi bildirim", "Klip kaydedilince köşede kısa bir bilgi; klibe girmez", |ui| toggle(ui, &mut self.cfg.overlay));
-                row(ui, "Bildirim sesi", "", |ui| toggle(ui, &mut self.cfg.sound));
                 row(ui, "Windows ile başlat", "Yalnızca hafif arka plan servisi açılır", |ui| toggle(ui, &mut self.cfg.autostart));
-                row(ui, "Otomatik güncelle", &format!("Yeni sürümler GitHub'dan alınır · şu anki sürüm {}", crate::update::VERSION), |ui| {
-                    toggle(ui, &mut self.cfg.auto_update);
-                    if button(ui, ic::REFRESH, "Şimdi denetle", None, self.job.is_none()).clicked() {
-                        self.run_job("Güncelleme denetleniyor", |_| Ok(crate::update::check()?.map_or("Program güncel".into(), |v| format!("Sürüm {v} indi. Klipler sayfasından yeniden başlat"))));
-                    }
-                });
             });
         });
     }

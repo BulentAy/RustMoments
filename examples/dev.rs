@@ -40,8 +40,11 @@ fn main() {
         Some("bildirim") => unsafe {
             let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
             let t = rustmoment::daemon::toast::Toast::new(inst.into());
-            t.show("Klip kaydedildi", "deneme", false);
+            t.show("Klip alındı", "deneme", false);
             let h = FindWindowW(windows::core::w!("RustMomentToast"), PCWSTR::null()).unwrap();
+            let mut aff = 0;
+            let _ = GetWindowDisplayAffinity(h, &mut aff);
+            println!("yakalamadan hariç: {}", aff == WDA_EXCLUDEFROMCAPTURE.0);
             let (t0, mut last, mut frames) = (std::time::Instant::now(), 0, 0);
             while t0.elapsed().as_millis() < 3300 {
                 let mut m = MSG::default();

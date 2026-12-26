@@ -235,9 +235,10 @@ impl App {
                     sh.write(&self.status);
                 }
                 if self.cfg.overlay {
+                    let rec = p.file_stem().is_some_and(|n| n.to_string_lossy().ends_with(" kayıt"));
                     let i = crate::media::mp4::probe(&p).unwrap_or_default();
                     let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                    self.toast.show("Klip kaydedildi", &format!("{} · {} · {}", self.status.game, crate::util::fmt_time(i.duration), crate::util::fmt_size(size)), false);
+                    self.toast.show(if rec { "Kayıt tamamlandı" } else { "Klip alındı" }, &format!("{} · {} · {}", self.status.game, crate::util::fmt_time(i.duration), crate::util::fmt_size(size)), false);
                 }
             }
             Err(e) => self.toast_err("Klip kaydedilemedi", &e),

@@ -77,6 +77,9 @@ fn get(url: &str, max: usize) -> Res<Vec<u8>> {
         WinHttpReceiveResponse(req.0, std::ptr::null_mut()).ctx("yanıt gelmedi")?;
         let (mut code, mut sz) = (0u32, 4u32);
         WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut _ as _), &mut sz, std::ptr::null_mut()).ctx("yanıt")?;
+        if code == 404 {
+            return Err("GitHub'da yayımlanmış sürüm bulunamadı".into());
+        }
         if code != 200 {
             return Err(format!("sunucu yanıtı {code}"));
         }
