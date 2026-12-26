@@ -6,7 +6,7 @@ use crate::config::{CaptureMode, Codec, Config};
 use crate::media::mp4::{Kind, Muxer, TrackDesc};
 use crate::util::{log, now_100ns, sanitize, timestamp, unique_path, Ctx, Res};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -41,6 +41,16 @@ impl Live {
     }
 }
 
+/// Tepkiden kendiliğinden alınan kliplerin ad eki; galeri onları bundan tanır
+const AUTO: &str = " tepki";
+
+/// Klip tepkiden mi alındı (yeniden adlandırılan klip artık kullanıcınındır)
+pub fn is_auto(stem: &str) -> bool {
+    // Aynı saniyede ikinci klip: "… tepki (2)"
+    let s = stem.rsplit_once(" (").filter(|x| x.1.strip_suffix(')').is_some_and(|n| n.parse::<u32>().is_ok())).map_or(stem, |x| x.0);
+    s.ends_with(AUTO)
+}
+
 #[derive(Default)]
 pub struct Stats {
     pub fps_x10: AtomicU32,
@@ -52,6 +62,8 @@ pub struct Stats {
     /// Kaynak boyutu değişti: motor yeni boyutla yeniden başlatılmalı
     pub restart: AtomicBool,
     pub ended: AtomicBool,
+    /// Algılanan son tepkinin ilk ve son anı (100 ns); 0 = yok
+    pub react: (AtomicI64, AtomicI64),
 }
 
 pub struct Sink {
@@ -169,7 +181,7 @@ impl Engine {
                     .name("ses".into())
                     .stack_size(512 * 1024)
                     .spawn(move || {
-                        if let Err(e) = audio::run(srcs, k, l, x) {
+                        if let Err(e) = audio::run(srcs, k, l, s.clone(), x) {
                             log(&format!("ses motoru durdu: {e}"));
                             *s.error.lock().unwrap() = e;
                         }
@@ -193,10 +205,10 @@ impl Engine {
     }
 
     /// Son `secs` saniyeyi arka planda dosyaya yazar.
-    pub fn save_clip(&self, secs: u32, done: impl FnOnce(Res<PathBuf>) + Send + 'static) {
+    pub fn save_clip(&self, secs: u32, auto: bool, done: impl FnOnce(Res<PathBuf>) + Send + 'static) {
         let end = now_100ns();
         let sink = self.sink.clone();
-        let path = self.new_path("");
+        let path = self.new_path(if auto { AUTO } else { "" });
         std::thread::spawn(move || {
             let go = || -> Res<PathBuf> {
                 let path = path?;

@@ -12,6 +12,8 @@ fn main() {
         "--uninstall" => install::uninstall(),
         // Servisin tepsi menüsünden açılır
         "--ui" => ui::run(),
+        // Oyun kapanınca servis açar
+        "--ozet" => ui::run_summary(),
         _ => {
             // Normal açılış: kayıt servisi yoksa başlat, sonra arayüzü göster
             if ipc::daemon_window().is_none() {

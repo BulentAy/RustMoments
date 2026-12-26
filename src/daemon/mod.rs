@@ -4,9 +4,10 @@ pub mod detect;
 pub mod toast;
 
 use crate::config::{CaptureMode, Config, Hotkey};
-use crate::engine::recorder::{Engine, Target};
-use crate::ipc::{Cmd, Shared, State, Status, CMD, daemon_class, ui_class};
-use crate::util::{log, spawn_self, wide, Res};
+use crate::engine::recorder::{is_auto, Engine, Target};
+use crate::ipc::{Cmd, Shared, State, Status, CMD, daemon_class, summary_class, ui_class};
+use crate::session::{unix_now, Session};
+use crate::util::{log, now_100ns, spawn_self, wide, Res};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::*;
@@ -50,6 +51,31 @@ struct App {
     /// Kullanıcı yeni sürüme geçmek istedi
     restart: bool,
     leaving: bool,
+    /// Bu andan (100 ns) öncesinin tepkileri bir klibe girdi
+    covered: i64,
+    play: Option<Play>,
+    /// Bitmiş ama gösterilmeyi bekleyen oturum
+    summary: Option<(Session, Instant)>,
+}
+
+/// Süren oyun oturumu
+struct Play {
+    target: Target,
+    exe: Option<String>,
+    info: Session,
+    /// Oyun penceresinin kaybolduğu an
+    gone: Option<Instant>,
+}
+
+/// Otomatik klip: tepkiden önceki süre ve sonrasında beklenen (sn)
+const BEFORE: i64 = 22;
+const AFTER: i64 = 4;
+const SEC: i64 = 10_000_000;
+
+/// Tepkinin klibi şimdi alınırsa kaç saniye olmalı; `None`: daha sürüyor, bekle
+fn auto_len(first: i64, last: i64, now: i64) -> Option<u32> {
+    // Uzayan kahkahanın sonu da girsin ama klip sonsuza dek beklemesin
+    (now >= (last + AFTER * SEC).min(first + 14 * SEC)).then(|| ((now - first) / SEC + BEFORE) as u32)
 }
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -108,6 +134,7 @@ impl App {
         }
         self.engine = None;
         self.last = (t.hwnd != 0).then(|| t.clone());
+        self.begin_play(&t);
         match Engine::start(t, &self.cfg) {
             Ok(e) => {
                 self.error.clear();
@@ -121,8 +148,94 @@ impl App {
         }
     }
 
+    fn begin_play(&mut self, t: &Target) {
+        if t.pid == 0 {
+            return;
+        }
+        match &mut self.play {
+            Some(p) if p.target.pid == t.pid => {
+                p.target = t.clone();
+                p.gone = None;
+            }
+            // Yeniden açılan aynı oyun aynı oturumdur
+            Some(p) if p.info.game == t.name => {
+                p.target = t.clone();
+                p.exe = detect::exe_of(t.pid);
+                p.gone = None;
+            }
+            _ => {
+                self.play = Some(Play { target: t.clone(), exe: detect::exe_of(t.pid), info: Session::new(&t.name), gone: None });
+                self.summary = None;
+            }
+        }
+    }
+
+    /// Oyun kapandıysa oturumu bitirir, uygun olunca özetini gösterir.
+    fn watch_play(&mut self) {
+        if let Some(p) = &mut self.play {
+            if detect::alive(&p.target) {
+                p.gone = None;
+            } else {
+                let at = *p.gone.get_or_insert_with(Instant::now);
+                // Bazı oyunlar penceresini değiştirir, bazılarının süreci arkada kalır
+                let closed = p.exe.is_some() && detect::exe_of(p.target.pid) != p.exe;
+                if at.elapsed() > Duration::from_secs(if closed { 4 } else { 20 }) {
+                    let mut s = self.play.take().unwrap().info;
+                    s.end = unix_now() - at.elapsed().as_secs();
+                    if self.cfg.summary && !s.clips.is_empty() {
+                        self.summary = Some((s, Instant::now()));
+                    }
+                }
+            }
+        }
+        let Some((s, at)) = &self.summary else { return };
+        if !self.cfg.summary || at.elapsed() > Duration::from_secs(600) {
+            self.summary = None;
+        } else if !busy() {
+            log(&format!("oturum özeti: {} klip", s.clips.len()));
+            if s.store() {
+                match unsafe { FindWindowW(&ui_class(), PCWSTR::null()) } {
+                    // Açık arayüz özeti kendisi gösterir; simge durumundaysa odağı almadan geri gelsin
+                    Ok(h) => unsafe {
+                        if IsIconic(h).as_bool() {
+                            let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+                        }
+                    },
+                    Err(_) => {
+                        close_summary();
+                        if let Err(e) = spawn_self(&["--ozet"]) {
+                            log(&format!("özet açılamadı: {e}"));
+                        }
+                    }
+                }
+            }
+            self.summary = None;
+        }
+    }
+
+    /// Algılanan tepkinin klibini, sonrası da girsin diye birkaç saniye sonra alır.
+    fn auto_clip(&mut self, now_or_never: bool) {
+        let Some(e) = self.engine.as_ref().filter(|_| self.cfg.auto_clip) else { return };
+        let (first, last) = (e.stats.react.0.load(Acquire), e.stats.react.1.load(Relaxed));
+        let now = now_100ns();
+        if first <= self.covered {
+            return;
+        }
+        let Some(secs) = auto_len(first, if now_or_never { 0 } else { last }, now) else { return };
+        // Az önce elle alınan klibin hemen ardı yeni bir an sayılmaz
+        let again = first < self.covered + 10 * SEC;
+        self.covered = first;
+        // Tüm ekran seçiliyken yalnızca oyun oynanırken; film ya da görüşme klip olmasın
+        if again || e.target.pid == 0 && detect::detect(&self.cfg, front()).is_none() {
+            return;
+        }
+        let hwnd = self.hwnd.0 as isize;
+        e.save_clip(secs, true, move |r| post_saved(hwnd, r));
+    }
+
     /// Ön plandaki pencereye ve motorun durumuna göre kaydı başlatır / durdurur.
     fn tick(&mut self) {
+        self.auto_clip(false);
         if let Some(e) = &self.engine {
             let gone = e.target.hwnd != 0 && !unsafe { IsWindow(Some(HWND(e.target.hwnd as _))) }.as_bool();
             let ended = e.stats.ended.load(Acquire);
@@ -136,6 +249,7 @@ impl App {
                 if e_recording(&self.engine) {
                     self.stop_record();
                 }
+                self.auto_clip(true);
                 if !gone && !err.is_empty() {
                     self.error = err;
                     self.retry_at = Instant::now() + Duration::from_secs(5);
@@ -148,7 +262,7 @@ impl App {
         if !self.cfg.enabled || self.paused || self.engine.as_ref().is_some_and(|e| misplaced(self.cfg.mode, e.target.hwnd, e.recording_secs().is_some())) {
             self.engine = None;
         }
-        let fg = unsafe { GetForegroundWindow() };
+        let fg = front();
         let here = fg.0 as isize;
         let on = self.cfg.enabled && !self.paused;
         let same = here != 0 && self.engine.as_ref().is_some_and(|e| e.target.hwnd == here);
@@ -179,12 +293,13 @@ impl App {
             }
         }
         self.publish();
+        self.watch_play();
         self.renew();
     }
 
     /// Yeni sürüm indiyse oyun yokken (ya da kullanıcı isteyince, kayıt sürmüyorken) onunla yeniden başlar.
     fn renew(&mut self) {
-        if self.leaving || e_recording(&self.engine) || !(self.restart || self.engine.is_none()) || crate::update::ready().is_none() {
+        if self.leaving || self.summary.is_some() || self.play.as_ref().is_some_and(|p| !p.info.clips.is_empty()) && !self.restart || e_recording(&self.engine) || !(self.restart || self.engine.is_none()) || crate::update::ready().is_none() {
             return;
         }
         match crate::util::spawn_self(&["--daemon", "--yeni"]) {
@@ -236,7 +351,8 @@ impl App {
             chime();
         }
         let hwnd = self.hwnd.0 as isize;
-        e.save_clip(self.cfg.clip_seconds, move |r| post_saved(hwnd, r));
+        e.save_clip(self.cfg.clip_seconds, false, move |r| post_saved(hwnd, r));
+        self.covered = now_100ns();
     }
 
     fn stop_record(&mut self) {
@@ -311,14 +427,19 @@ impl App {
             Ok(p) => {
                 log(&format!("kaydedildi: {}", p.display()));
                 self.status.clips += 1;
+                let game = p.parent().and_then(|d| d.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+                if let Some(s) = self.play.as_mut().map(|x| &mut x.info).or(self.summary.as_mut().map(|x| &mut x.0)).filter(|s| crate::util::sanitize(&s.game) == game) {
+                    s.clips.push(p.clone());
+                }
                 if let Some(sh) = &self.shared {
                     sh.write(&self.status);
                 }
                 if self.cfg.overlay {
-                    let rec = p.file_stem().is_some_and(|n| n.to_string_lossy().ends_with(" kayıt"));
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let title = if name.ends_with(" kayıt") { "Kayıt tamamlandı" } else if is_auto(&name) { "Tepkinden klip alındı" } else { "Klip alındı" };
                     let i = crate::media::mp4::probe(&p).unwrap_or_default();
                     let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                    self.toast.show(if rec { "Kayıt tamamlandı" } else { "Klip alındı" }, &format!("{} · {} · {}", self.status.game, crate::util::fmt_time(i.duration), crate::util::fmt_size(size)), false);
+                    self.toast.show(title, &format!("{game} · {} · {}", crate::util::fmt_time(i.duration), crate::util::fmt_size(size)), false);
                 }
             }
             Err(e) => self.toast_err("Klip kaydedilemedi", &e),
@@ -461,6 +582,28 @@ fn live_dot(px: &mut [[u8; 4]], w: usize) {
     }
 }
 
+/// Ön plandaki pencere; denemelerde odağı almadan duran örnek oyun
+fn front() -> HWND {
+    #[cfg(feature = "uitest")]
+    if let Ok(t) = std::env::var("RUSTMOMENT_OYUN") {
+        return unsafe { FindWindowW(None, &HSTRING::from(t)) }.unwrap_or_default();
+    }
+    unsafe { GetForegroundWindow() }
+}
+
+/// Tam ekran bir oyun, film ya da sunum açık: pencere araya girmesin
+fn busy() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
+}
+
+fn close_summary() {
+    unsafe {
+        if let Ok(h) = FindWindowW(&summary_class(), PCWSTR::null()) {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 fn open_ui() {
     unsafe {
         if let Ok(h) = FindWindowW(&ui_class(), PCWSTR::null()) {
@@ -546,6 +689,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         },
         CMD => {
             if wp.0 == Cmd::Exit as usize {
+                close_summary();
                 // Süren bir dışa aktarma varsa pencere önce sorar
                 if let Ok(ui) = FindWindowW(&ui_class(), PCWSTR::null()) {
                     let _ = PostMessageW(Some(ui), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -615,6 +759,9 @@ pub fn run() -> Res<()> {
             paused: false,
             restart: false,
             leaving: false,
+            covered: 0,
+            play: None,
+            summary: None,
         };
         if let Some(sh) = &app.shared {
             sh.write(&app.status);
@@ -666,6 +813,21 @@ mod tests {
         assert_eq!((p[0], p[13 * 16 + 13]), ([55, 29, 225, 255], [255; 4]));
         // Göz açıkta kalır
         assert!((0..256).filter(|i| i % 16 < 11 || i / 16 < 11).all(|i| p[i] == [55, 29, 225, 255]));
+    }
+    #[test]
+    fn automatic_clip_waits_for_the_laugh_to_end() {
+        let s = |x: i64| x * SEC;
+        assert_eq!(auto_len(s(100), s(101), s(104)), None);
+        assert_eq!(auto_len(s(100), s(101), s(105)), Some(27));
+        // Dinmeyen gürültüde en çok 14 saniye beklenir
+        assert_eq!((auto_len(s(100), s(112), s(113)), auto_len(s(100), s(114), s(114))), (None, Some(36)));
+        // Oyun kapanıyorsa beklenmez
+        assert_eq!(auto_len(s(100), 0, s(101)), Some(23));
+    }
+    #[test]
+    fn automatic_clips_are_known_by_name() {
+        assert!(is_auto("VALORANT 2026-12-26 21-03-22 tepki") && is_auto("osu! 2026-12-26 21-03-22 tepki (2)"));
+        assert!(!is_auto("VALORANT 2026-12-26 21-03-22") && !is_auto("tepki verdim (2)") && !is_auto("Oyun kayıt"));
     }
     #[test]
     fn engine_follows_the_chosen_mode() {

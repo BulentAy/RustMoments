@@ -116,7 +116,7 @@ fn main() {
                 println!("KAYIT {r:?}");
             }
             let (tx, rx) = std::sync::mpsc::channel();
-            e.save_clip(cfg.clip_seconds, move |r| tx.send(r).unwrap());
+            e.save_clip(cfg.clip_seconds, false, move |r| tx.send(r).unwrap());
             println!("KLIP {:?}", rx.recv().unwrap());
         }
         Some("hoparlorler") => {
@@ -195,6 +195,67 @@ fn main() {
                 let r = export(src, &p, e, &o, &Default::default());
                 println!("{n}: {r:?} {:.2}s {:.2} MB {:?}", t.elapsed().as_secs_f32(), std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) as f64 / 1048576.0, probe(&p).map(|i| (i.duration, i.width, i.height, i.fps)));
             }
+        }
+        // Tepki algılayıcıyı eldeki kliplerin ayrı kanallarıyla dener: tepki <klasör> [en çok klip] [bitrim]
+        Some("tepki") => {
+            use rustmoment::engine::react::React;
+            use rustmoment::media::decode::AudioReader;
+            let clips = rustmoment::ui::library::scan(std::path::Path::new(&a[2]));
+            let max = a.get(3).and_then(|x| x.parse().ok()).unwrap_or(100usize);
+            let mut v: Vec<_> = clips.into_iter().filter(|c| (15.0..400.0).contains(&c.dur)).filter_map(|c| {
+                let i = rustmoment::media::mp4::probe(&c.path).ok()?;
+                let n = |k: &str| i.audio.iter().position(|x| x == k);
+                Some((n("Mikrofon"), n("Sohbet"), c))
+            }).filter(|x| x.0.is_some() || x.1.is_some()).take(max).collect();
+            // Eskiden yeniye, tek bir uzun oturum gibi
+            v.reverse();
+            let mut r: Vec<React> = (0..3).map(|_| React::new()).collect();
+            let (mut t, mut total) = (0i64, 0.0);
+            let mut n = [0usize; 3];
+            // Klibin sonuna kalan süreye göre dağılım (10 sn'lik dilimler)
+            let mut hist = [[0usize; 12]; 3];
+            let mut span = [0.0f64; 12];
+            let mut work = std::time::Duration::ZERO;
+            for (m, c, clip) in &v {
+                let mut rd: Vec<_> = [m, c].iter().map(|k| k.and_then(|k| AudioReader::open(&clip.path, k).ok())).collect();
+                let mut on = [None; 3];
+                let mut line = String::new();
+                for f in 0..(clip.dur * 48000.0 / 1024.0) as i64 {
+                    let mut b = [[0f32; 2048]; 2];
+                    for (rd, b) in rd.iter_mut().zip(&mut b) {
+                        if let Some(x) = rd {
+                            let _ = x.mix(f * 1024, b, 1.0);
+                        }
+                    }
+                    let mono: Vec<f32> = b[0].chunks_exact(2).map(|x| x[0]).collect();
+                    let left = clip.dur - f as f64 * 1024.0 / 48000.0;
+                    let k = ((left / 10.0) as usize).min(11);
+                    span[k] += 1024.0 / 48000.0;
+                    let w = std::time::Instant::now();
+                    for (s, r) in r.iter_mut().enumerate() {
+                        r.mic(&mono);
+                        r.chat(&b[1]);
+                        let e = r.step(t, 1024.0 / 48000.0, s).map(|x| x.0);
+                        if e.is_some() && e != on[s] {
+                            n[s] += 1;
+                            hist[s][k] += 1;
+                            line += &format!(" {}@-{left:.0}", ["az", "orta", "çok"][s]);
+                        }
+                        on[s] = e;
+                    }
+                    work += w.elapsed();
+                    t += 213_333;
+                }
+                total += clip.dur;
+                if a.get(4).is_some() {
+                    println!("{:<44}{:4.0}s {line}", clip.name.chars().take(42).collect::<String>(), clip.dur);
+                }
+            }
+            println!("{} klip, {:.0} dk; tepki az/orta/çok: {n:?}; saatte {:?}", v.len(), total / 60.0, n.map(|x| (x as f64 / total * 3600.0).round()));
+            for (s, h) in hist.iter().enumerate() {
+                println!("  sona kalan 10'ar sn, dakikada ({}): {}", ["az", "orta", "çok"][s], h.iter().zip(&span).take(6).map(|(n, s)| format!("{:.2}", *n as f64 / s.max(1.0) * 60.0)).collect::<Vec<_>>().join(" "));
+            }
+            println!("  işlem süresi: gerçek zamanın %{:.4}'i (üçü birden)", work.as_secs_f64() / total * 100.0);
         }
         // Pano denemesi: kullanıcının panosuna dokunmamak için ayrı pencere istasyonunda
         Some("clip") => unsafe {

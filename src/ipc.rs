@@ -18,6 +18,10 @@ pub fn daemon_class() -> HSTRING {
 pub fn ui_class() -> HSTRING {
     name("RustMomentUI")
 }
+/// Oyun kapanınca açılan küçük özet penceresi
+pub fn summary_class() -> HSTRING {
+    name("RustMomentOzet")
+}
 pub const CMD: u32 = WM_APP + 10;
 
 #[repr(usize)]

@@ -208,6 +208,9 @@ impl App {
                                 }
                             }
                             p.galley(tag + vec2(7.0 + ico, 3.0), g, TEXT);
+                            if c.auto {
+                                super::recap::auto_tag(&p, img.left_bottom() + vec2(10.0, if cut { -36.0 } else { -32.0 }));
+                            }
                             if let Some(v) = &self.picked {
                                 // Seçim sırası; seçilmemiş kartta boş halka
                                 let n = v.iter().position(|x| *x == c.path);
@@ -424,6 +427,18 @@ impl App {
                 ui.label(strong("Klip alınca", 16.0));
                 row(ui, "“Klip alındı” yazısı", "Ekranın sağ üstünde kısa süre görünür; videoya girmez", |ui| toggle(ui, &mut self.cfg.overlay));
                 row(ui, "Ses çal", "Kapatırsan klip sessizce alınır", |ui| toggle(ui, &mut self.cfg.sound));
+            });
+            card(ui, |ui| {
+                let c = &mut self.cfg;
+                ui.label(strong("Otomatik klip", 16.0));
+                let deaf = !c.mic.enabled && !c.chat_audio;
+                row(ui, "Tepkiden klip al", if deaf { "Önce mikrofonu ya da sohbet kanalını aç; tepki oradan anlaşılır" } else { "Bağırınca, gülünce ya da sohbet coşunca o an kendiliğinden kaydedilir" }, |ui| toggle(ui, &mut c.auto_clip));
+                if c.auto_clip {
+                    row(ui, "Duyarlılık", ["Yalnızca büyük tepkiler", "Belirgin tepkiler", "Küçük tepkiler de; daha çok klip birikir"][c.auto_level.min(2) as usize], |ui| segmented(ui, &mut c.auto_level, &[(2, "Çok"), (1, "Orta"), (0, "Az")]));
+                    ui.label(dim("Senin olağan konuşma sesin öğrenilir, ses hiçbir yere gönderilmez. Yaklaşık yarım dakikalık bu klipler “Otomatik” etiketiyle görünür."));
+                }
+                ui.separator();
+                row(ui, "Oyun sonu özeti", "Oyun kapanınca o oturumda aldığın klipler küçük bir pencerede açılır", |ui| toggle(ui, &mut c.summary));
             });
             card(ui, |ui| self.channels(ui));
             card(ui, |ui| {

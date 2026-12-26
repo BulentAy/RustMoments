@@ -4,6 +4,7 @@ pub mod capture;
 pub mod dsp;
 pub mod encoder;
 pub mod gpu;
+pub mod react;
 pub mod recorder;
 pub mod render;
 pub mod ring;

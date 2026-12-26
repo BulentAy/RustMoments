@@ -1,6 +1,6 @@
 [package]
 name = "rustmoment"
-version = "0.6.5"
+version = "0.7.0"
 edition = "2021"
 default-run = "RustMoment"
 description = "Düşük CPU/RAM kullanan oyun klip kaydedici"

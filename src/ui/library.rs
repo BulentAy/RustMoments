@@ -1,5 +1,6 @@
 //! Klip kütüphanesi: klasör taraması ve küçük resim iş parçacığı.
 use crate::engine::gpu::Gpu;
+use crate::engine::recorder::is_auto;
 use crate::media::image::{self, Image};
 use crate::media::mp4::probe;
 use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
@@ -17,6 +18,8 @@ pub struct Clip {
     pub dur: f64,
     pub size: u64,
     pub time: SystemTime,
+    /// Tepkiden kendiliğinden alındı
+    pub auto: bool,
 }
 
 enum Thumb {
@@ -30,6 +33,8 @@ pub struct Library {
     /// Oyunlar ve klip sayıları, çoktan aza
     pub games: Vec<(String, usize)>,
     pub loading: bool,
+    /// Yalnızca bu klipler (oyun sonu özeti penceresi klasörü taramaz)
+    pub only: Option<Vec<PathBuf>>,
     rx: Option<Receiver<Vec<Clip>>>,
     thumbs: HashMap<PathBuf, Thumb>,
     want: Sender<(PathBuf, f64, Option<f64>)>,
@@ -45,26 +50,27 @@ pub fn middle(kept: &[(f64, f64)]) -> Option<f64> {
     kept.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).map(|s| (s.0 + s.1) / 2.0)
 }
 
+fn one(p: PathBuf, game: &str) -> Option<Clip> {
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+        return None;
+    }
+    // Yazımı süren kayıtların üstbilgisi olmaz ve listelenmez
+    let (Ok(m), Ok(i)) = (std::fs::metadata(&p), probe(&p)) else { return None };
+    let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    (i.width != 0).then(|| Clip {
+        auto: is_auto(&name),
+        name,
+        game: game.into(),
+        dur: i.duration,
+        size: m.len(),
+        time: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        path: p,
+    })
+}
+
 pub fn scan(dir: &Path) -> Vec<Clip> {
     let mut v = vec![];
-    let mut add = |p: PathBuf, game: &str| {
-        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
-            return;
-        }
-        // Yazımı süren kayıtların üstbilgisi olmaz ve listelenmez
-        let (Ok(m), Ok(i)) = (std::fs::metadata(&p), probe(&p)) else { return };
-        if i.width == 0 {
-            return;
-        }
-        v.push(Clip {
-            name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            game: game.into(),
-            dur: i.duration,
-            size: m.len(),
-            time: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            path: p,
-        });
-    };
+    let mut add = |p: PathBuf, game: &str| v.extend(one(p, game));
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -105,16 +111,22 @@ impl Library {
                 c.request_repaint();
             }
         });
-        Self { clips: vec![], games: vec![], loading: false, rx: None, thumbs: HashMap::new(), want, got }
+        Self { clips: vec![], games: vec![], loading: false, only: None, rx: None, thumbs: HashMap::new(), want, got }
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, dir: &str) {
         let (tx, rx) = channel();
-        let (d, c) = (PathBuf::from(dir), ctx.clone());
+        let (d, c, only) = (PathBuf::from(dir), ctx.clone(), self.only.clone());
         self.loading = true;
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(scan(&d));
+            let _ = tx.send(match only {
+                Some(v) => v.into_iter().filter_map(|p| {
+                    let g = p.parent()?.file_name()?.to_string_lossy().into_owned();
+                    one(p, &g)
+                }).collect(),
+                None => scan(&d),
+            });
             c.request_repaint();
         });
     }

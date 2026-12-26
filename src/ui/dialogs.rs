@@ -135,6 +135,9 @@ impl App {
                             match r {
                                 Ok(()) => {
                                     self.meta.renamed(path, &to);
+                                    for v in self.lib.only.iter_mut().chain(self.session.as_mut().map(|s| &mut s.info.clips)) {
+                                        v.iter_mut().filter(|x| **x == *path).for_each(|x| *x = to.clone());
+                                    }
                                     if let Some(d) = self.drafts.remove(path) {
                                         self.drafts.insert(to.clone(), d);
                                     }
@@ -155,22 +158,8 @@ impl App {
                     ui.label(dim(format!("“{}” Geri Dönüşüm Kutusu'na taşınacak.", p.file_stem().unwrap_or_default().to_string_lossy())));
                     let (ok, no) = footer(ui, "Sil", RED, true);
                     if ok {
-                        if self.editor.as_ref().is_some_and(|e| e.path == *p) {
-                            self.editor = None;
-                        }
-                        // Resim adı klibin boyutundan türer; dosya gitmeden hesaplanmalı
-                        let thumbs = [None, super::library::middle(self.meta.kept(p))].map(|at| crate::media::image::thumb_path(p, at));
-                        let q = p.clone();
-                        // Kabuk işlemi STA ister; arayüzü bloklamadan ayrı iş parçacığında
-                        match std::thread::spawn(move || recycle(&q)).join().unwrap_or_else(|_| Err("silinemedi".into())) {
-                            Ok(()) => {
-                                self.meta.removed(p);
-                                self.drafts.remove(p);
-                                for t in thumbs {
-                                    let _ = std::fs::remove_file(t);
-                                }
-                                self.note("Klip Geri Dönüşüm Kutusu'na taşındı", false);
-                            }
+                        match self.remove_clip(p) {
+                            Ok(()) => self.note("Klip Geri Dönüşüm Kutusu'na taşındı", false),
                             Err(e) => self.note(format!("Silinemedi: {e}"), true),
                         }
                         self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
@@ -256,6 +245,24 @@ impl App {
     }
 
     /// Galeriden: kaydedilmemiş düzenleme ya da kırpma varsa onunla paylaşılır.
+    /// Klibi, küçük resmini ve bilgilerini kaldırır; dosya Geri Dönüşüm Kutusu'na gider.
+    pub fn remove_clip(&mut self, p: &Path) -> Res<()> {
+        if self.editor.as_ref().is_some_and(|e| e.path == *p) {
+            self.editor = None;
+        }
+        // Resim adı klibin boyutundan türer; dosya gitmeden hesaplanmalı
+        let thumbs = [None, super::library::middle(self.meta.kept(p))].map(|at| crate::media::image::thumb_path(p, at));
+        let q = p.to_path_buf();
+        // Kabuk işlemi STA ister
+        std::thread::spawn(move || recycle(&q)).join().unwrap_or_else(|_| Err("silinemedi".into()))?;
+        self.meta.removed(p);
+        self.drafts.remove(p);
+        for t in thumbs {
+            let _ = std::fs::remove_file(t);
+        }
+        Ok(())
+    }
+
     pub fn share_clip(&mut self, path: &Path, dur: f64) {
         let mut edit = self.drafts.get(path).cloned();
         if edit.is_none() {

@@ -3,27 +3,30 @@ mod app;
 mod appicon;
 mod dialogs;
 mod editor;
-mod library;
+pub mod library;
 pub mod meta;
 pub mod montage;
 mod mic;
 mod painter;
 mod pages;
 mod player;
+mod recap;
 mod theme;
 #[cfg(feature = "uitest")]
 mod uitest;
 
 use crate::engine::gpu::Gpu;
+use crate::session::Session;
 use crate::util::{log, Ctx, Res};
 use app::App;
 use painter::Painter;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
@@ -41,6 +44,8 @@ struct Win {
     app: App,
     shown: bool,
     full: bool,
+    /// Pencere şu an düzenleyici boyunda
+    big: bool,
     drawn: Instant,
     #[cfg(feature = "uitest")]
     script: std::sync::mpsc::Receiver<uitest::Step>,
@@ -51,6 +56,8 @@ struct Main {
     w: Option<Win>,
     next: Option<Instant>,
     err: Option<String>,
+    /// Küçük pencerede gösterilecek oyun sonu özeti
+    session: Option<Session>,
 }
 
 pub fn hwnd_of(w: &Window) -> HWND {
@@ -65,19 +72,23 @@ impl Main {
         let icon = winit::window::Icon::from_resource_name_ordinal().ok();
         // Otomatik denemeler kullanıcıyı bölmesin
         let hidden = std::env::var_os("RUSTMOMENT_BACKGROUND").is_some();
+        let small = self.session.is_some();
         let mut at = Window::default_attributes()
             .with_title("RustMoment")
-            .with_class_name(crate::ipc::ui_class().to_string())
-            .with_inner_size(first_size())
-            .with_min_inner_size(winit::dpi::LogicalSize::new(980.0, 640.0))
+            .with_class_name(if small { crate::ipc::summary_class() } else { crate::ipc::ui_class() }.to_string())
+            .with_inner_size(if small { SMALL } else { first_size() })
+            .with_min_inner_size(if small { SMALL } else { LEAST })
             .with_window_icon(icon)
-            .with_active(!hidden)
+            .with_active(!hidden && !small)
             .with_visible(false);
         if hidden {
             at = at.with_position(winit::dpi::PhysicalPosition::new(-8000, -8000)).with_skip_taskbar(true);
         }
         let window = Arc::new(el.create_window(at).ctx("pencere açılamadı")?);
         let hwnd = hwnd_of(&window);
+        if small {
+            place(&window, false);
+        }
         unsafe {
             // Başlık çubuğu uygulamayla aynı renkte
             let dark = 1i32;
@@ -96,9 +107,33 @@ impl Main {
         let gpu = Gpu::new(None)?;
         let s = window.inner_size();
         let painter = Painter::new(&gpu, hwnd, s.width, s.height)?;
-        let app = App::new(ctx, gpu, hwnd);
-        Ok(Win { window, egui, painter, app, shown: false, full: false, drawn: Instant::now(), #[cfg(feature = "uitest")] script: uitest::listen(self.proxy.clone()) })
+        let app = App::new(ctx, gpu, hwnd, self.session.take());
+        Ok(Win { window, egui, painter, app, shown: false, full: false, big: !small, drawn: Instant::now(), #[cfg(feature = "uitest")] script: uitest::listen(self.proxy.clone()) })
     }
+}
+
+const SMALL: LogicalSize<f64> = LogicalSize::new(660.0, 600.0);
+const LEAST: LogicalSize<f64> = LogicalSize::new(980.0, 640.0);
+
+/// Özet penceresi sağ altta durur; klip açılınca büyüyüp ortalanır, kapanınca küçülür.
+fn place(w: &Window, big: bool) {
+    let mut a = RECT::default();
+    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut a as *mut _ as _), Default::default()) }.is_err() {
+        return;
+    }
+    let want = if big { first_size() } else { SMALL }.to_physical::<i32>(w.scale_factor());
+    // Önce alt sınır: küçülürken eski sınır, büyürken yeni boyut engel olmasın
+    w.set_min_inner_size(Some(if big { LEAST } else { SMALL }));
+    let (o, i) = (w.outer_size(), w.inner_size());
+    let (fw, fh) = ((o.width - i.width) as i32, (o.height - i.height) as i32);
+    let (cw, ch) = (want.width.min(a.right - a.left - fw), want.height.min(a.bottom - a.top - fh));
+    let _ = w.request_inner_size(PhysicalSize::new(cw, ch));
+    if std::env::var_os("RUSTMOMENT_BACKGROUND").is_some() {
+        return;
+    }
+    let (x, y) = (a.right - cw - fw, a.bottom - ch - fh);
+    let at = if big { PhysicalPosition::new((a.left + x) / 2, (a.top + y) / 2) } else { PhysicalPosition::new(x - 12, y - 12) };
+    w.set_outer_position(at);
 }
 
 trait IconRes: Sized {
@@ -141,9 +176,19 @@ impl Win {
             self.full = self.app.fullscreen;
             self.window.set_fullscreen(self.full.then_some(winit::window::Fullscreen::Borderless(None)));
         }
+        if self.app.wants_big() != self.big {
+            self.big = !self.big;
+            place(&self.window, self.big);
+        }
         if !self.shown {
             self.shown = true;
             self.window.set_visible(true);
+            if !self.big && std::env::var_os("RUSTMOMENT_BACKGROUND").is_none() {
+                // Odağı almadan öne gel; sonra diğer pencereler üstüne çıkabilsin
+                for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                    let _ = unsafe { SetWindowPos(hwnd_of(&self.window), Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                }
+            }
         }
         Ok(())
     }
@@ -223,6 +268,29 @@ impl ApplicationHandler<Repaint> for Main {
     }
 }
 
+/// Oyun kapanınca servisin açtığı özet penceresi
+pub fn run_summary() -> Res<()> {
+    crate::util::log_init("arayuz");
+    match Session::take() {
+        Some(s) => start(Some(s)),
+        None => Ok(()),
+    }
+}
+
+/// Açık özet penceresini kapatır; ikisi birden klip bilgilerini yazmasın.
+fn close_summary() {
+    let find = || unsafe { FindWindowW(&crate::ipc::summary_class(), None).ok().filter(|h| !h.is_invalid()) };
+    if let Some(h) = find() {
+        let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        for _ in 0..100 {
+            if find().is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 pub fn run() -> Res<()> {
     crate::update::wait_for(|| unsafe { FindWindowW(&crate::ipc::ui_class(), None).map_or(true, |h| h.is_invalid()) });
     #[cfg(not(feature = "uitest"))]
@@ -236,9 +304,14 @@ pub fn run() -> Res<()> {
         }
     }
     crate::util::log_init("arayuz");
+    close_summary();
     crate::update::start();
+    start(None)
+}
+
+fn start(session: Option<Session>) -> Res<()> {
     let el = EventLoop::<Repaint>::with_user_event().build().ctx("pencere sistemi")?;
-    let mut m = Main { proxy: el.create_proxy(), w: None, next: None, err: None };
+    let mut m = Main { proxy: el.create_proxy(), w: None, next: None, err: None, session };
     el.run_app(&mut m).ctx("pencere sistemi")?;
     if let Some(e) = m.err {
         log(&e);

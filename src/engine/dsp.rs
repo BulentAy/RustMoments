@@ -16,7 +16,7 @@ pub fn to_db(v: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Biquad {
+pub struct Biquad {
     b: [f32; 3],
     a: [f32; 2],
     z: [f32; 2],
@@ -27,7 +27,7 @@ impl Biquad {
         self.b = b.map(|x| x / a[0]);
         self.a = [a[1] / a[0], a[2] / a[0]];
     }
-    fn highpass(&mut self, f: f32, q: f32) {
+    pub fn highpass(&mut self, f: f32, q: f32) {
         let w = 2.0 * PI * f / FS;
         let (s, c) = w.sin_cos();
         let al = s / (2.0 * q);
@@ -41,7 +41,7 @@ impl Biquad {
         self.set([1.0 + al * a, -2.0 * c, 1.0 - al * a], [1.0 + al / a, -2.0 * c, 1.0 - al / a]);
     }
     #[inline]
-    fn run(&mut self, x: f32) -> f32 {
+    pub fn run(&mut self, x: f32) -> f32 {
         let y = self.b[0] * x + self.z[0];
         self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
         self.z[1] = self.b[2] * x - self.a[1] * y;

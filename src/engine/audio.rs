@@ -3,7 +3,8 @@
 //! Tüm kaynaklar QPC zaman çizgisine hizalanır.
 use super::aac::{Aac, FRAME};
 use super::dsp::MicChain;
-use super::recorder::{Live, Sink};
+use super::react::React;
+use super::recorder::{Live, Sink, Stats};
 use crate::util::{log, now_100ns, Ctx, Res};
 use std::collections::{HashMap, VecDeque};
 use std::mem::ManuallyDrop;
@@ -439,7 +440,7 @@ impl Source {
     }
 }
 
-pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stop: Arc<AtomicBool>) -> Res<()> {
+pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stats: Arc<Stats>, stop: Arc<AtomicBool>) -> Res<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -468,6 +469,10 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stop
     let (mut mix, mut stem) = (vec![0f32; FRAME * 2], vec![0f32; FRAME * 2]);
     let (mut frames, mut mono, mut wet) = (vec![], vec![], vec![]);
     let mut first = true;
+    let mut react: Option<React> = None;
+    // Denemelerde sohbet sesi dosyadan gelir; kimsenin konuşması kaydedilmez
+    #[cfg(feature = "uitest")]
+    let mut fake = std::env::var_os("RUSTMOMENT_SOHBET").map(|p| crate::media::decode::AudioReader::open_any(std::path::Path::new(&p))).transpose()?;
     let mut got = Queue::default();
     let (feeds, rx) = mpsc::channel();
     let reader = std::thread::Builder::new().name("ses okuyucu".into()).spawn(move || pump(rx)).ctx("ses")?;
@@ -478,6 +483,9 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stop
             first = false;
             gen = live.gen();
             cfg = live.get();
+            if react.is_some() != cfg.auto_clip {
+                react = cfg.auto_clip.then(React::new);
+            }
             for s in &mut ss {
                 s.volume = match s.ch {
                     Channel::Main(_) | Channel::Speaker { chat: false, .. } => cfg.game_volume,
@@ -538,6 +546,9 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stop
                                 let (a, b) = if l < r * 0.01 { (0.0, 1.0) } else if r < l * 0.01 { (1.0, 0.0) } else { (0.5, 0.5) };
                                 mono.extend(d.chunks_exact(2).map(|x| x[0] * a + x[1] * b));
                             }
+                            if let Some(r) = &mut react {
+                                r.mic(&mono);
+                            }
                             wet.clear();
                             m.push(&mono, &mut wet);
                             frames.extend(wet.iter().map(|&x| [x, x]));
@@ -570,10 +581,22 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stop
                         stem[k * 2 + 1] += f[1] * s.volume;
                     }
                 }
+                #[cfg(feature = "uitest")]
+                if let (Some(f), Channel::Chat) = (&mut fake, &s.ch) {
+                    stem.fill(0.0);
+                    f.mix(pos, &mut stem, 1.0)?;
+                }
+                if let (Some(r), Channel::Chat | Channel::Speaker { chat: true, .. }) = (&mut react, &s.ch) {
+                    r.chat(&stem);
+                }
                 mix.iter_mut().zip(&stem).for_each(|(m, x)| *m += x);
                 if let Some(e) = &mut s.enc {
                     e.encode(&stem, pts, &mut |d, t| sink.lock().unwrap().audio(n + 2, d, t))?;
                 }
+            }
+            if let Some((a, b)) = react.as_mut().and_then(|r| r.step(pts, FRAME as f32 / RATE as f32, cfg.auto_level as usize)) {
+                stats.react.1.store(b, Ordering::Relaxed);
+                stats.react.0.store(a, Ordering::Release);
             }
             for x in &mut mix {
                 // Yumuşak sınırlama: kaynaklar üst üste binince patlamasın

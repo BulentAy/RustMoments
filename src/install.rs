@@ -103,13 +103,14 @@ fn windows_build() -> u32 {
 
 /// Açık arayüzü ve kayıt servisini düzgünce kapatır.
 fn close_running() {
-    let ui = || unsafe { FindWindowW(&ipc::ui_class(), None).ok().filter(|h| !h.is_invalid()) };
+    let ui = || [ipc::ui_class(), ipc::summary_class()].into_iter().filter_map(|c| unsafe { FindWindowW(&c, None).ok().filter(|h| !h.is_invalid()) }).collect::<Vec<_>>();
     ipc::send(Cmd::Quit);
-    if let Some(h) = ui() {
+    // Bir kez: ikinci istek süren dışa aktarmayı iptal ederdi
+    for h in ui() {
         let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
     for _ in 0..60 {
-        if ui().is_none() && ipc::daemon_window().is_none() {
+        if ui().is_empty() && ipc::daemon_window().is_none() {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));

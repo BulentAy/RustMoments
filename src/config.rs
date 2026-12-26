@@ -146,6 +146,12 @@ pub struct Config {
     pub discord_limit_mb: u32,
     /// Klip izlerken ses düzeyi; dosyayı etkilemez
     pub preview_volume: f32,
+    /// Bağırınca, gülünce ya da sohbet coşunca kendiliğinden klip al
+    pub auto_clip: bool,
+    /// 0 az, 1 orta, 2 çok
+    pub auto_level: u8,
+    /// Oyun kapanınca o oturumun klipleri gösterilsin
+    pub summary: bool,
     /// Yeni sürümleri GitHub'dan kendiliğinden al
     pub auto_update: bool,
 }
@@ -182,6 +188,9 @@ impl Default for Config {
             webhooks: vec![],
             discord_limit_mb: 10,
             preview_volume: 1.0,
+            auto_clip: false,
+            auto_level: 1,
+            summary: true,
             auto_update: true,
         }
     }

@@ -5,6 +5,7 @@ use super::library::{Clip, Library};
 use super::meta::MetaStore;
 use super::mic::MicTest;
 use super::montage::Montage;
+use super::recap::Recap;
 use super::theme::*;
 use crate::config::Config;
 use crate::daemon::detect::Window as Proc;
@@ -13,6 +14,7 @@ use crate::engine::audio::{Device, SpeakerMeter};
 use crate::engine::gpu::Gpu;
 use crate::media::export::Edit;
 use crate::ipc::{self, Cmd, Shared, State, Status};
+use crate::session::Session;
 use crate::util::{log, spawn_self, Res};
 use egui::*;
 use std::collections::HashMap;
@@ -80,6 +82,11 @@ pub struct App {
     pub search: String,
     pub sort: usize,
     pub fav_only: bool,
+    pub auto_only: bool,
+    /// Gösterilen oyun sonu özeti
+    pub session: Option<Recap>,
+    /// Yalnızca özet için açılan küçük pencere
+    pub small: bool,
     pub meta: MetaStore,
     pub editor: Option<Editor>,
     /// Kaydedilmeden kapatılan düzenlemeler
@@ -112,9 +119,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: Context, gpu: Gpu, hwnd: HWND) -> Self {
+    pub fn new(ctx: Context, gpu: Gpu, hwnd: HWND, session: Option<Session>) -> Self {
         let cfg = Config::load();
         let mut lib = Library::new(&ctx, &gpu);
+        lib.only = session.as_ref().map(|s| s.clips.clone());
         lib.refresh(&ctx, &cfg.clips_dir);
         // Paylaşım için üretilen geçici dosyaları temizle
         std::thread::spawn(|| {
@@ -151,6 +159,9 @@ impl App {
             search: String::new(),
             sort: 0,
             fav_only: false,
+            auto_only: false,
+            small: session.is_some(),
+            session: session.map(Recap::new),
             meta: MetaStore::load(),
             editor: None,
             drafts: HashMap::new(),
@@ -197,6 +208,7 @@ impl App {
         if let Some(e) = self.editor.take() {
             self.keep_edit(&e);
         }
+        self.commit_drops();
         self.store();
         self.meta.save();
         true
@@ -282,12 +294,21 @@ impl App {
         }
     }
 
+    /// Düzenleyici ve montaj büyük pencere ister
+    pub fn wants_big(&self) -> bool {
+        !self.small || self.editor.is_some() || self.montage_open
+    }
+
     /// Galeride görünen kliplerin sırası
     pub fn visible(&self) -> Vec<usize> {
         let c = &self.lib.clips;
+        if let Some(s) = &self.session {
+            // Özette oynanış sırasıyla
+            return (0..c.len()).rev().filter(|&i| s.has(&super::meta::key(&c[i].path))).collect();
+        }
         let q = self.search.to_lowercase();
         let mut v: Vec<usize> = (0..c.len())
-            .filter(|&i| (self.filter.is_empty() || c[i].game == self.filter) && (!self.fav_only || self.meta.fav(&c[i].path)) && (q.is_empty() || c[i].name.to_lowercase().contains(&q)))
+            .filter(|&i| (self.filter.is_empty() || c[i].game == self.filter) && (!self.fav_only || self.meta.fav(&c[i].path)) && (!self.auto_only || c[i].auto) && (q.is_empty() || c[i].name.to_lowercase().contains(&q)))
             .collect();
         match self.sort {
             1 => v.reverse(),
@@ -332,6 +353,15 @@ impl App {
             self.alive = ipc::daemon_window().is_some();
             self.fresh = crate::update::ready();
             self.alive_at = Instant::now();
+        }
+        // Arayüz açıkken biten oyunun özeti, kullanıcı bir işin ortasında değilse burada açılır
+        let idle = self.page == Page::Clips && self.session.is_none() && self.editor.is_none() && !self.montage_open && self.dialog.is_none() && self.picked.is_none();
+        if idle && Session::waiting() {
+            if let Some(s) = Session::take() {
+                self.session = Some(Recap::new(s));
+                self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
+                new_scene(&self.ctx);
+            }
         }
         if self.lib.poll(&self.ctx) {
             if let Some(v) = &mut self.picked {
@@ -420,11 +450,14 @@ impl App {
             }
         } else if self.montage_open {
             self.montage_ui(ctx);
+        } else if self.small {
+            CentralPanel::default().frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 24, right: 12, top: 18, bottom: 0 })).show(ctx, |ui| self.session_page(ui));
         } else {
             SidePanel::left("nav").exact_width(200.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(SIDE).inner_margin(Margin::symmetric(10, 16))).show(ctx, |ui| self.nav(ui));
             CentralPanel::default().frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 28, right: 16, top: 22, bottom: 0 })).show(ctx, |ui| {
                 // Her sayfanın kaydırma konumu kendine ait
                 ui.push_id(self.page as usize, |ui| match self.page {
+                Page::Clips if self.session.is_some() => self.session_page(ui),
                 Page::Clips => self.clips_page(ui),
                 Page::Capture => self.capture_page(ui),
                 Page::Mic => self.mic_page(ui),
@@ -497,11 +530,16 @@ impl App {
         let mut pick = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if chip(ui, "Tümü", self.filter.is_empty() && !self.fav_only).clicked() {
-                pick = Some((String::new(), false));
+            if chip(ui, "Tümü", self.filter.is_empty() && !self.fav_only && !self.auto_only).clicked() {
+                pick = Some((String::new(), 0));
             }
             if chip(ui, "Favoriler", self.fav_only).clicked() {
-                pick = Some((String::new(), true));
+                pick = Some((String::new(), 1));
+            }
+            if self.auto_only || self.lib.clips.iter().any(|c| c.auto) {
+                if chip(ui, "Otomatik", self.auto_only).on_hover_text("Tepkilerinden kendiliğinden alınanlar").clicked() {
+                    pick = Some((String::new(), 2));
+                }
             }
             let end = ui.max_rect().right() - 20.0;
             let mut rest = self.lib.games.iter().peekable();
@@ -512,7 +550,7 @@ impl App {
                     break;
                 }
                 if chip(ui, g, self.filter == *g).clicked() {
-                    pick = Some((g.clone(), false));
+                    pick = Some((g.clone(), 0));
                 }
                 rest.next();
             }
@@ -529,7 +567,7 @@ impl App {
                     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for (g, n) in rest {
                             if menu_item(ui, if self.filter == *g { ic::CHECK } else { "" }, &format!("{g}  ({n})"), None, true) {
-                                pick = Some((g.clone(), false));
+                                pick = Some((g.clone(), 0));
                                 ui.close();
                             }
                         }
@@ -537,9 +575,10 @@ impl App {
                 });
             }
         });
-        if let Some((g, fav)) = pick {
-            if (&g, fav) != (&self.filter, self.fav_only) {
-                (self.filter, self.fav_only) = (g, fav);
+        if let Some((g, k)) = pick {
+            let (fav, auto) = (k == 1, k == 2);
+            if (&g, fav, auto) != (&self.filter, self.fav_only, self.auto_only) {
+                (self.filter, self.fav_only, self.auto_only) = (g, fav, auto);
                 new_scene(ui.ctx());
             }
         }
