@@ -375,6 +375,10 @@ impl Editor {
             ui.add_space(6.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if button(ui, ic::CLOSE, "", None, true).on_hover_text("Klibi kapat (Esc)").clicked() {
+                    exit = Some(Exit::Close);
+                }
+                ui.add_space(6.0);
                 for (d, i, t) in [(1, ic::RIGHT, "Sonraki klip (Page Down)"), (-1, ic::LEFT, "Önceki klip (Page Up)")] {
                     let c = app.neighbour(&self.path, d);
                     if icon_button(ui, i, t, c.is_some()).clicked() {

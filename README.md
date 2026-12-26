@@ -1,13 +1,31 @@
 # RustMoment
 
-Oyun klibi kaydeden ve düzenleyen küçük bir Windows programı.
+Windows için hafif bir oyun klibi programı. Sen oynarken son saniyeleri hazırda tutar. Güzel bir an yaşayınca bir tuşa basarsın, o an klip olur. Sonra klibi kesip düzenler, Discord'da paylaşırsın.
+
+Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, oyun yokken yakalama tamamen durur.
+
+**[İndir: RustMoment-Setup.exe](https://github.com/LeBlach/RustMoment/releases/latest/download/RustMoment-Setup.exe)**
+
+## Neler yapar
+
+- **Oyunu kendisi algılar.** Oyun açılınca kayda hazırlanır, kapanınca durur. İstersen tüm ekranı da yakalar.
+- **Son anları klip yapar.** Kısayola basınca son 10 saniye ile 10 dakika arası kaydedilir. Uzun kayıt için ayrı bir tuş var.
+- **Sesleri ayrı tutar.** Oyun sesi, sohbet (Discord, TeamSpeak, Mumble) ve mikrofon ayrı kanallardadır. Kayıttan sonra her birini kısabilir ya da kapatabilirsin.
+- **Klibi düzenler.** Kırpma, bölme, aradan parça silme, yazı ekleme ve 9:16 gibi tuval boyutları. Asıl dosya değişmez.
+- **Discord'da paylaşır.** Klibi istediğin boyuta küçültüp panoya koyar ya da eklediğin kanala doğrudan gönderir.
+- **Klipleri düzenli tutar.** Oyuna göre süzme, arama, favoriler. Kesilen klipler ve son izlenen klip listede belli olur.
+- **Mikrofonu temizler.** Gürültü azaltma ve ses ayarları içinde gelir.
+- **Kendini günceller.** Yeni sürümler arka planda iner.
 
 ## Kurulum
 
-[Son sürümden](https://github.com/LeBlach/RustMoment/releases/latest) `RustMoment-Setup.exe` dosyasını indirip çalıştır. Windows 10 (2004) ya da daha yenisi gerekir, yönetici izni gerekmez.
+1. [RustMoment-Setup.exe](https://github.com/LeBlach/RustMoment/releases/latest/download/RustMoment-Setup.exe) dosyasını indirip çalıştır.
+2. Bir oyun aç ve oynarken **Alt + F10**'a bas.
+3. Klibin RustMoment penceresinde görünür.
 
-Kayıt servisi arka planda (saat yanındaki simge) çalışır; pencereyi kapatsan da kayıt sürer.
-Tamamen kapatmak için simgeye sağ tıkla.
+Windows 10 (2004) ya da daha yenisi gerekir, yönetici izni gerekmez. Program dijital olarak imzalı olmadığı için Windows ilk açılışta "Windows kişisel bilgisayarınızı korudu" uyarısı gösterebilir.
+
+Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kapatsan da kayıt sürer. Tamamen kapatmak için simgeye sağ tıkla.
 
 ## Güncelleme
 
@@ -18,8 +36,8 @@ Arka plan servisi oyun yokken kendiliğinden, pencere ise "Yeniden başlat" deyi
 
 | Yer | Tuş | İş |
 | --- | --- | --- |
-| Oyunda | Ayarlardaki klip tuşu | Son saniyeleri klip olarak kaydeder |
-| Oyunda | Ayarlardaki kayıt tuşu | Elle kaydı başlatır / durdurur |
+| Oyunda | Alt + F10 (değiştirilebilir) | Son saniyeleri klip olarak kaydeder |
+| Oyunda | Alt + F9 (değiştirilebilir) | Elle kaydı başlatır / durdurur |
 | Klip listesinde | Orta tuş | Fareyle kaydırır; yeniden basınca durur |
 | Klipte | Esc | Klibi kapatır |
 | Klipte | Page Up / Page Down | Önceki / sonraki klip |
