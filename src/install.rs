@@ -137,6 +137,12 @@ fn shortcut(link: &Path, exe: &Path) -> Res<()> {
     }
 }
 
+/// Windows masaüstü ve menü simgelerini hafızasından gösterir; logo değiştiyse yeniden okusun.
+/// Yalnız dosyayı bildirmek (SHCNE_UPDATEITEM) yetmiyor.
+fn refresh_icons() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
 fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     close_running();
     std::fs::create_dir_all(&p.dir).ctx("klasör oluşturulamadı")?;
@@ -152,8 +158,7 @@ fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     if desktop {
         shortcut(&desk, &p.exe())?;
     }
-    // Windows eski logoyu hatırlamasın
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    refresh_icons();
     let exe = p.exe().display().to_string();
     let text = |n: PCWSTR, v: &str| {
         let v = wide(v);
@@ -168,10 +173,16 @@ fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     text(w!("UninstallString"), &format!("\"{exe}\" --uninstall"))?;
     num(w!("EstimatedSize"), (payload.len() / 1024) as u32)?;
     num(w!("NoModify"), 1)?;
-    num(w!("NoRepair"), 1)
+    num(w!("NoRepair"), 1)?;
+    // Ayardan kapatılmadıysa bilgisayar açılınca başlar; program hiç açılmadan da geçerli olsun
+    if crate::config::Config::load().autostart {
+        let v = wide(&format!("\"{exe}\" --daemon"));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.run_key, w!("RustMoment"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().ctx("başlangıç kaydı")? };
+    }
+    Ok(())
 }
 
-/// Kendini güncelleyen kurulu kopyanın sürümü "Yüklü uygulamalar" listesinde de doğru görünsün.
+/// Kendini güncelleyen kurulu kopyanın sürümü "Yüklü uygulamalar" listesinde de doğru görünsün, simgeleri yenilensin.
 pub fn note_version() {
     let Ok(p) = Places::get() else { return };
     let me = std::env::current_exe().and_then(|m| m.canonicalize()).ok();
@@ -182,6 +193,7 @@ pub fn note_version() {
     unsafe {
         let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, w!("DisplayVersion"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2);
     }
+    refresh_icons();
 }
 
 /// Kurulum programının tamamı. `--sessiz`: soru sormadan kurar.
@@ -210,7 +222,7 @@ pub fn setup(payload: &[u8]) -> Res<()> {
         desktop = d;
     }
     install(&p, payload, desktop)?;
-    if !silent && ask("RustMoment kuruldu", "Oyun açıldığında kendiliğinden kaydetmeye hazırlanır.\nKlip kaydetme tuşu: Alt + F10 (Kayıt ayarlarından değiştirebilirsin).", "Şimdi aç", "Kapat", None).0 {
+    if !silent && ask("RustMoment kuruldu", "Bilgisayar açılınca arka planda başlar, oyunu kendisi algılar.\nİstemezsen Kayıt ayarlarından kapatabilirsin.\nKlip kaydetme tuşu: Alt + F10 (Kayıt ayarlarından değiştirebilirsin).", "Şimdi aç", "Kapat", None).0 {
         std::process::Command::new(p.exe()).current_dir(&p.dir).spawn().ctx("açılamadı")?;
     }
     Ok(())

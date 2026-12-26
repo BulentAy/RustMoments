@@ -27,7 +27,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 
 Windows 10 (2004) ya da daha yenisi gerekir, yönetici izni gerekmez. Program dijital olarak imzalı olmadığı için Windows ilk açılışta "Windows kişisel bilgisayarınızı korudu" uyarısı gösterebilir.
 
-Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kapatsan da kayıt sürer. Tamamen kapatmak için simgeye sağ tıkla.
+Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kapatsan da kayıt sürer. Tamamen kapatmak için simgeye sağ tıkla. Bilgisayar açılınca kendiliğinden başlar, istemezsen Kayıt ayarlarından kapatabilirsin.
 
 ## SteelSeries kliplerini aktarma
 

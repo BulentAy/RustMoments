@@ -448,7 +448,7 @@ impl App {
                         self.dialog = Some(Dialog::Sources);
                     }
                 });
-                row(ui, "Windows ile başlat", "Yalnızca hafif arka plan servisi açılır", |ui| toggle(ui, &mut self.cfg.autostart));
+                row(ui, "Bilgisayar açılınca başlat", "Pencere açılmaz, yalnızca hafif arka plan servisi çalışır", |ui| toggle(ui, &mut self.cfg.autostart));
             });
         });
     }

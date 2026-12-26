@@ -165,7 +165,7 @@ impl Default for Config {
             hotkey_clip: Hotkey { mods: 1, vk: 0x79 },
             hotkey_record: Hotkey { mods: 1, vk: 0x78 },
             hotkey_mode: Hotkey { mods: 0, vk: 0 },
-            autostart: false,
+            autostart: true,
             sound: true,
             overlay: true,
             cursor: false,
