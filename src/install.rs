@@ -152,6 +152,8 @@ fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     if desktop {
         shortcut(&desk, &p.exe())?;
     }
+    // Windows eski logoyu hatırlamasın
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     let exe = p.exe().display().to_string();
     let text = |n: PCWSTR, v: &str| {
         let v = wide(v);

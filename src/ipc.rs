@@ -29,6 +29,8 @@ pub enum Cmd {
     Quit = 4,
     /// Yeni sürümle yeniden başla (kayıt sürüyorsa bitince)
     Restart = 5,
+    /// Kullanıcı çıkıyor: açık pencere de kapanır
+    Exit = 6,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]

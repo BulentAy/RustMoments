@@ -509,7 +509,7 @@ unsafe fn menu(hwnd: HWND) {
             });
         }
         5 => {
-            let _ = DestroyWindow(hwnd);
+            crate::ipc::send(Cmd::Exit);
         }
         _ => {}
     }
@@ -545,7 +545,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             _ => {}
         },
         CMD => {
-            if wp.0 == Cmd::Quit as usize {
+            if wp.0 == Cmd::Exit as usize {
+                // Süren bir dışa aktarma varsa pencere önce sorar
+                if let Ok(ui) = FindWindowW(&ui_class(), PCWSTR::null()) {
+                    let _ = PostMessageW(Some(ui), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                let _ = DestroyWindow(h);
+            } else if wp.0 == Cmd::Quit as usize {
                 let _ = DestroyWindow(h);
             } else {
                 with(|a| match wp.0 {
