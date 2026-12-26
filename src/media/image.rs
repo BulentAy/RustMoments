@@ -59,6 +59,25 @@ pub fn load(p: &Path) -> Res<Image> {
     }
 }
 
+/// Resmi ön çarpımlı BGRA olarak okur. `size` yoksa uzun kenar 2048 pikseli geçmez.
+pub fn load_scaled(p: &Path, size: Option<(u32, u32)>) -> Res<Image> {
+    unsafe {
+        let f = wic()?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ctx("resim açılamadı")?;
+        let c = f.CreateFormatConverter().ctx("resim")?;
+        c.Initialize(&d.GetFrame(0).ctx("resim")?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ctx("resim")?;
+        let (mut w, mut h) = (0, 0);
+        c.GetSize(&mut w, &mut h).ctx("resim")?;
+        let k = (2048.0 / w.max(h).max(1) as f64).min(1.0);
+        let (w, h) = size.unwrap_or((((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1)));
+        let s = f.CreateBitmapScaler().ctx("resim")?;
+        s.Initialize(&c, w, h, WICBitmapInterpolationModeFant).ctx("resim")?;
+        let mut bgra = vec![0; w as usize * h as usize * 4];
+        s.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ctx("resim")?;
+        Ok(Image { w, h, bgra })
+    }
+}
+
 /// Videodan `at` saniyesindeki (en yakın anahtar) kareyi verilen boyutta alır.
 pub struct Grabber {
     gpu: Gpu,
@@ -117,13 +136,16 @@ pub fn thumb_path(p: &Path, at: Option<f64>) -> PathBuf {
     d.join(format!("{:016x}.jpg", h.finish()))
 }
 
+const THUMB: (u32, u32) = (640, 360);
+
 /// Önbellekten ya da videodan küçük resim.
 pub fn thumbnail(gpu: &Gpu, p: &Path, dur: f64, at: Option<f64>) -> Res<Image> {
     let t = thumb_path(p, at);
-    if let Ok(i) = load(&t) {
+    // Önceki sürümlerin daha küçük resimleri yenilenir
+    if let Some(i) = load(&t).ok().filter(|i| i.w >= THUMB.0) {
         return Ok(i);
     }
-    let i = Grabber::new(gpu, p, (400, 226))?.grab(at.unwrap_or(dur * 0.5))?;
+    let i = Grabber::new(gpu, p, THUMB)?.grab(at.unwrap_or(dur * 0.5))?;
     let _ = save_image(&t, &i);
     Ok(i)
 }

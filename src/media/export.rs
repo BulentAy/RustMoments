@@ -1,6 +1,7 @@
 //! Düzenleme modeli ve GPU üzerinde dışa aktarma.
 use super::decode::{AudioReader, VideoReader};
 use super::mp4::{Info, Kind, Muxer, TrackDesc};
+use super::image::{load_scaled, Image};
 use super::text;
 use crate::config::Codec;
 use crate::discord::Progress;
@@ -57,6 +58,86 @@ pub struct TextItem {
     pub end: f64,
 }
 
+/// Videonun bir yerini örten resim ya da düz renk kutu
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Cover {
+    /// `None`: düz renk
+    pub image: Option<String>,
+    pub color: [u8; 3],
+    /// Merkez ve boyut, kaynak karenin 0..1 koordinatında. Tuval boyutu değişse de aynı yeri örter.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Kaynak zamanı (sn)
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Cover {
+    const MIN: f32 = 0.015;
+
+    /// Görünür aralık; klibin başına ya da sonuna dayanan örtü tek kare bile açık bırakmaz
+    pub fn span(&self, dur: f64) -> (f64, f64) {
+        (if self.start <= 0.05 { f64::NEG_INFINITY } else { self.start }, if self.end >= dur - 0.05 { f64::INFINITY } else { self.end })
+    }
+
+    pub fn moved(&mut self, dx: f32, dy: f32) {
+        let fit = |v: f32, s: f32| if s <= 1.0 { v.clamp(s / 2.0, 1.0 - s / 2.0) } else { v.clamp(0.0, 1.0) };
+        (self.x, self.y) = (fit(self.x + dx, self.w), fit(self.y + dy, self.h));
+    }
+
+    /// (sx, sy) tutamağını (mx, my) noktasına çeker; karşı kenar yerinde kalır.
+    pub fn resize(&mut self, sx: i8, sy: i8, mx: f32, my: f32) {
+        let side = |c: f32, len: f32, s: i8, m: f32| match s {
+            0 => len,
+            1 => (m.clamp(0.0, 1.0) - (c - len / 2.0)).max(Self::MIN),
+            _ => (c + len / 2.0 - m.clamp(0.0, 1.0)).max(Self::MIN),
+        };
+        let (mut w, mut h) = (side(self.x, self.w, sx, mx), side(self.y, self.h, sy, my));
+        // Resim köşesinden çekilince oranı korunur
+        if self.image.is_some() && sx != 0 && sy != 0 {
+            let k = (w / self.w).max(h / self.h);
+            (w, h) = (self.w * k, self.h * k);
+        }
+        self.x += (w - self.w) / 2.0 * sx as f32;
+        self.y += (h - self.h) / 2.0 * sy as f32;
+        (self.w, self.h) = (w, h);
+    }
+
+    fn pixels(&self, size: Option<(u32, u32)>) -> Res<Image> {
+        match &self.image {
+            Some(p) => load_scaled(Path::new(p), size).map_err(|e| format!("Klibe eklenen resim açılamadı, silip yeniden ekle ({e})")),
+            None => {
+                let (w, h) = size.unwrap_or((1, 1));
+                Ok(Image { w, h, bgra: [self.color[2], self.color[1], self.color[0], 255].repeat(w as usize * h as usize) })
+            }
+        }
+    }
+
+    /// `size` boyutundaki kaynak karede kapladığı yer; kenarlar dışa yuvarlanır
+    fn area(&self, size: (f32, f32)) -> [f32; 4] {
+        [((self.x - self.w / 2.0) * size.0).floor(), ((self.y - self.h / 2.0) * size.1).floor(), ((self.x + self.w / 2.0) * size.0).ceil(), ((self.y + self.h / 2.0) * size.1).ceil()]
+    }
+
+    /// Tek bir kareye basar (kareyi resim olarak kaydetme)
+    pub fn stamp(&self, f: &mut Image) -> Res<()> {
+        let [l, t, r, b] = self.area((f.w as f32, f.h as f32)).map(|v| v as i64);
+        let i = self.pixels(Some(((r - l).max(1) as u32, (b - t).max(1) as u32)))?;
+        for y in t.max(0)..b.min(f.h as i64) {
+            for x in l.max(0)..r.min(f.w as i64) {
+                let s = ((y - t) as usize * i.w as usize + (x - l) as usize) * 4;
+                let d = (y as usize * f.w as usize + x as usize) * 4;
+                let a = 255 - i.bgra[s + 3] as u32;
+                for k in 0..3 {
+                    f.bgra[d + k] = (i.bgra[s + k] as u32 + f.bgra[d + k] as u32 * a / 255).min(255) as u8;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct AudioTrack {
     /// Dosyadaki ses kanalı sırası
@@ -72,6 +153,7 @@ pub struct Edit {
     pub segments: Vec<(f64, f64)>,
     pub audio: Vec<AudioTrack>,
     pub texts: Vec<TextItem>,
+    pub covers: Vec<Cover>,
     pub aspect: Aspect,
     /// Kırpma penceresinin yatay/dikey konumu 0..1
     pub crop_pos: f32,
@@ -89,11 +171,23 @@ impl Edit {
             .filter(|(n, _)| if mixed { *n > 0 } else { all || *n == 0 })
             .map(|(index, name)| AudioTrack { index, name: if name.is_empty() || name.contains("Handler") { "Ses".into() } else { name.clone() }, volume: 1.0, muted: false })
             .collect();
-        Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], aspect: Aspect::Original, crop_pos: 0.5 }
+        Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], covers: vec![], aspect: Aspect::Original, crop_pos: 0.5 }
     }
 
     pub fn duration(&self) -> f64 {
         self.segments.iter().map(|s| s.1 - s.0).sum()
+    }
+
+    /// Zaman çizelgesindeki öğenin aralığı: önce metinler, ardından resim ve kutular
+    pub fn span(&mut self, i: usize) -> (&mut f64, &mut f64) {
+        let n = self.texts.len();
+        if i < n {
+            let t = &mut self.texts[i];
+            (&mut t.start, &mut t.end)
+        } else {
+            let c = &mut self.covers[i - n];
+            (&mut c.start, &mut c.end)
+        }
     }
 
     pub fn split(&mut self, t: f64) -> bool {
@@ -186,7 +280,7 @@ fn plan(e: &Edit, i: &Info, o: &Opts) -> Plan {
     Plan { out: size(h), fps, bitrate, audio_bitrate }
 }
 
-/// Metin katmanlarını D2D ile kareye basar.
+/// Resim, kutu ve metin katmanlarını D2D ile kareye basar.
 struct Overlay {
     dc: ID2D1DeviceContext,
     items: Vec<(ID2D1Bitmap, D2D_RECT_F, f64, f64)>,
@@ -194,7 +288,7 @@ struct Overlay {
 }
 
 impl Overlay {
-    fn new(gpu: &Gpu, e: &Edit, out: (u32, u32)) -> Res<Self> {
+    fn new(gpu: &Gpu, e: &Edit, info: &Info, out: (u32, u32)) -> Res<Self> {
         unsafe {
             let f: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None).ctx("Direct2D")?;
             let d: IDXGIDevice = gpu.dev.cast().ctx("Direct2D")?;
@@ -211,11 +305,23 @@ impl Overlay {
             let tb = dc.CreateBitmapFromDxgiSurface(&s, Some(&bp)).ctx("Direct2D")?;
             dc.SetTarget(&tb);
             let mut items = vec![];
-            for t in e.texts.iter().filter(|t| !t.text.trim().is_empty()) {
-                let i = text::raster(&t.text, text::FONTS[t.font.min(text::FONTS.len() - 1)], t.size * out.1 as f32, t.color, t.outline, t.boxed)?;
+            let bitmap = |i: &Image| {
                 let p = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
                 let rt: ID2D1RenderTarget = dc.cast().ctx("Direct2D")?;
-                let b = rt.CreateBitmap(D2D_SIZE_U { width: i.w, height: i.h }, Some(i.bgra.as_ptr() as _), i.w * 4, &p).ctx("Direct2D")?;
+                rt.CreateBitmap(D2D_SIZE_U { width: i.w, height: i.h }, Some(i.bgra.as_ptr() as _), i.w * 4, &p).ctx("Direct2D")
+            };
+            // Yazılar örtülerin üstünde kalır
+            let c = e.crop(info.width, info.height);
+            let (kx, ky) = (out.0 as f32 / (c.right - c.left) as f32, out.1 as f32 / (c.bottom - c.top) as f32);
+            for v in &e.covers {
+                let [l, t, r, b] = v.area((info.width as f32, info.height as f32));
+                let r = D2D_RECT_F { left: ((l - c.left as f32) * kx).floor(), top: ((t - c.top as f32) * ky).floor(), right: ((r - c.left as f32) * kx).ceil(), bottom: ((b - c.top as f32) * ky).ceil() };
+                let s = v.span(info.duration);
+                items.push((bitmap(&v.pixels(None)?)?, r, s.0, s.1));
+            }
+            for t in e.texts.iter().filter(|t| !t.text.trim().is_empty()) {
+                let i = text::raster(&t.text, text::FONTS[t.font.min(text::FONTS.len() - 1)], t.size * out.1 as f32, t.color, t.outline, t.boxed)?;
+                let b = bitmap(&i)?;
                 let (x, y) = ((t.x * out.0 as f32 - i.w as f32 / 2.0).round(), (t.y * out.1 as f32 - i.h as f32 / 2.0).round());
                 items.push((b, D2D_RECT_F { left: x, top: y, right: x + i.w as f32, bottom: y + i.h as f32 }, t.start, t.end));
             }
@@ -321,7 +427,7 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
     let gpu = Gpu::new(None)?;
     let mut rd = VideoReader::open(&gpu, src)?;
     let mut enc = VideoEncoder::new(&gpu, &EncoderCfg { codec, width: p.out.0, height: p.out.1, fps: p.fps, bitrate: p.bitrate, offline: true })?;
-    let ov = if e.texts.iter().any(|t| !t.text.trim().is_empty()) { Some(Overlay::new(&gpu, e, p.out)?) } else { None };
+    let ov = if !e.covers.is_empty() || e.texts.iter().any(|t| !t.text.trim().is_empty()) { Some(Overlay::new(&gpu, e, info, p.out)?) } else { None };
 
     let on: Vec<_> = e.audio.iter().filter(|a| !a.muted && a.volume > 0.001).collect();
     // Oynatıcıların çaldığı ilk kanal karışım; istenirse ardından tek tek kanallar
@@ -488,6 +594,27 @@ mod tests {
 #[cfg(test)]
 mod kanal_testleri {
     use super::*;
+    #[test]
+    fn covers_hide_what_they_should() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let mut c = Cover { image: None, color: [10, 20, 30], x: 0.5, y: 0.5, w: 0.2, h: 0.2, start: 0.0, end: 60.0 };
+        // Uçtaki kare de örtülü
+        assert_eq!(c.span(60.0), (f64::NEG_INFINITY, f64::INFINITY));
+        c.moved(-9.0, 9.0);
+        assert!(near(c.x, 0.1) && near(c.y, 0.9));
+        c.resize(1, 0, 0.5, 0.0);
+        assert!(near(c.x - c.w / 2.0, 0.0) && near(c.x + c.w / 2.0, 0.5) && near(c.h, 0.2));
+        c.resize(-1, 0, 0.9, 0.0);
+        assert!(near(c.w, Cover::MIN) && near(c.x + c.w / 2.0, 0.5));
+        let mut p = Cover { image: Some("x".into()), x: 0.5, y: 0.5, w: 0.4, h: 0.2, ..c.clone() };
+        p.resize(1, 1, 0.9, 0.6);
+        assert!(near(p.w / p.h, 2.0) && near(p.x - p.w / 2.0, 0.3) && near(p.w, 0.6));
+        let mut f = Image { w: 10, h: 10, bgra: vec![200; 400] };
+        Cover { x: 0.25, y: 0.25, w: 0.31, h: 0.3, ..c }.stamp(&mut f).unwrap();
+        let px = |x: usize, y: usize| f.bgra[(y * 10 + x) * 4..][..3].to_vec();
+        assert_eq!((px(0, 1), px(4, 3), px(5, 3), px(4, 4)), (vec![30, 20, 10], vec![30, 20, 10], vec![200; 3], vec![200; 3]));
+        assert!(p.stamp(&mut f).is_err());
+    }
     #[test]
     fn uses_right_tracks() {
         let of = |v: &[&str]| {

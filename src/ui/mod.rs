@@ -67,7 +67,7 @@ impl Main {
         let mut at = Window::default_attributes()
             .with_title("RustMoment")
             .with_class_name(crate::ipc::ui_class().to_string())
-            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0))
+            .with_inner_size(first_size())
             .with_min_inner_size(winit::dpi::LogicalSize::new(980.0, 640.0))
             .with_window_icon(icon)
             .with_active(!hidden)
@@ -244,4 +244,11 @@ pub fn run() -> Res<()> {
         return Err(e);
     }
     Ok(())
+}
+
+fn first_size() -> winit::dpi::LogicalSize<f64> {
+    // Denemelerde başka pencere boyutları: RUSTMOMENT_SIZE=1834x957
+    let asked = std::env::var("RUSTMOMENT_SIZE").ok().filter(|_| cfg!(feature = "uitest"));
+    let (w, h) = asked.as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1280.0, 800.0));
+    winit::dpi::LogicalSize::new(w, h)
 }

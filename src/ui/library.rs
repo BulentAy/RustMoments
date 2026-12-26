@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::SystemTime;
+use windows::core::HSTRING;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 #[derive(Clone, Debug)]
@@ -27,8 +29,14 @@ enum Thumb {
 
 pub struct Library {
     pub clips: Vec<Clip>,
+    /// Oyunlar ve klip sayıları, çoktan aza
+    pub games: Vec<(String, usize)>,
+    /// Kliplerin toplam boyutu
+    pub bytes: u64,
+    /// Klip diskinin (boş, toplam) alanı
+    pub disk: (u64, u64),
     pub loading: bool,
-    rx: Option<Receiver<Vec<Clip>>>,
+    rx: Option<Receiver<(Vec<Clip>, (u64, u64))>>,
     thumbs: HashMap<PathBuf, Thumb>,
     want: Sender<(PathBuf, f64, Option<f64>)>,
     got: Receiver<(PathBuf, Option<ColorImage>)>,
@@ -103,7 +111,7 @@ impl Library {
                 c.request_repaint();
             }
         });
-        Self { clips: vec![], loading: false, rx: None, thumbs: HashMap::new(), want, got }
+        Self { clips: vec![], games: vec![], bytes: 0, disk: (0, 0), loading: false, rx: None, thumbs: HashMap::new(), want, got }
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, dir: &str) {
@@ -112,7 +120,10 @@ impl Library {
         self.loading = true;
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(scan(&d));
+            let v = scan(&d);
+            let mut disk = (0, 0);
+            let _ = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(d.as_path()), Some(&mut disk.0), Some(&mut disk.1), None) };
+            let _ = tx.send((v, disk));
             c.request_repaint();
         });
     }
@@ -120,7 +131,16 @@ impl Library {
     /// Liste yenilendiyse `true`
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
         let mut fresh = false;
-        if let Some(v) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some((v, disk)) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.games.clear();
+            for c in &v {
+                match self.games.iter_mut().find(|g| g.0 == c.game) {
+                    Some(g) => g.1 += 1,
+                    None => self.games.push((c.game.clone(), 1)),
+                }
+            }
+            self.games.sort_by(|a, b| b.1.cmp(&a.1));
+            (self.bytes, self.disk) = (v.iter().map(|c| c.size).sum(), disk);
             self.clips = v;
             fresh = true;
             self.loading = false;
@@ -136,7 +156,7 @@ impl Library {
             self.thumbs.insert(p, t);
         }
         // Ekranda olmayan resimleri bellekte biriktirme
-        if self.thumbs.len() > 48 {
+        if self.thumbs.len() > 24 {
             self.thumbs.retain(|_, t| !matches!(t, Thumb::Ready(_, u) if now > *u + 120));
         }
         fresh

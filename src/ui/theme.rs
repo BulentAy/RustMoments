@@ -42,6 +42,13 @@ pub fn track_color(name: &str, i: usize) -> Color32 {
 /// Zaman çizelgesindeki kutuların köşe yarıçapı
 pub const LANE_R: u8 = 12;
 
+/// Oyunun listedeki rengi; adı aynı kaldıkça değişmez
+pub fn game_color(name: &str) -> Color32 {
+    const C: [(u8, u8, u8); 8] = [(134, 146, 255), (244, 104, 104), (66, 200, 142), (245, 176, 65), (64, 190, 206), (232, 110, 176), (178, 130, 245), (150, 196, 80)];
+    let (r, g, b) = C[name.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % C.len()];
+    Color32::from_rgb(r, g, b)
+}
+
 /// Kanalın simgesi
 pub fn track_icon(name: &str) -> &'static str {
     match name {
@@ -208,6 +215,7 @@ pub mod ic {
     pub const BACK: &str = "\u{E72B}";
     pub const SEARCH: &str = "\u{E721}";
     pub const TYPE: &str = "\u{E8D2}";
+    pub const PICTURE: &str = "\u{E8B9}";
     pub const WARN: &str = "\u{E7BA}";
 }
 

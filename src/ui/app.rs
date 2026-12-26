@@ -12,7 +12,7 @@ use crate::engine::audio::{Device, SpeakerMeter};
 use crate::engine::gpu::Gpu;
 use crate::media::export::Edit;
 use crate::ipc::{self, Cmd, Shared, State, Status};
-use crate::util::{log, spawn_self, Res};
+use crate::util::{fmt_size, log, spawn_self, Res};
 use egui::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ pub struct Note {
 pub enum Pick {
     ClipsDir,
     GameExe,
+    /// Klibe eklenecek resim
+    Image,
 }
 
 pub struct App {
@@ -240,7 +242,7 @@ impl App {
         let (tx, rx) = channel();
         let (h, c) = (self.hwnd, self.ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(super::dialogs::file_dialog(h, what == Pick::ClipsDir));
+            let _ = tx.send(super::dialogs::file_dialog(h, what));
             c.request_repaint();
         });
         self.picker = Some((what, rx));
@@ -333,12 +335,19 @@ impl App {
         }
         if let Some((w, p)) = self.picker.as_ref().and_then(|(w, r)| r.try_recv().ok().map(|p| (*w, p))) {
             self.picker = None;
-            if let Some(p) = p.map(|p| p.to_string_lossy().into_owned()) {
+            if w == Pick::Image {
+                if let (Some(e), Some(p)) = (&mut self.editor, p) {
+                    if let Err(e) = e.add_image(&p) {
+                        self.note(format!("Resim eklenemedi: {e}"), true);
+                    }
+                }
+            } else if let Some(p) = p.map(|p| p.to_string_lossy().into_owned()) {
                 match w {
                     Pick::ClipsDir => {
                         self.cfg.clips_dir = p;
                         self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
                     }
+                    Pick::Image => {}
                     Pick::GameExe => {
                         self.cfg.games_blocked.retain(|x| !x.eq_ignore_ascii_case(&p));
                         if !self.cfg.games_added.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
@@ -439,6 +448,78 @@ impl App {
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
                 self.go(p);
             }
+        }
+        self.game_list(ui);
+    }
+
+    /// Sol menünün altı: klipleri oyuna göre süzen liste ve disk bilgisi
+    fn game_list(&mut self, ui: &mut Ui) {
+        if !self.lib.games.iter().any(|g| g.0 == self.filter) {
+            self.filter.clear();
+        }
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(6.0);
+        const FOOT: f32 = 84.0;
+        let h = (ui.available_height() - FOOT).max(60.0);
+        let mut pick = None;
+        // İnce çubuk: oyun adlarına yer kalsın
+        let bar = &mut ui.spacing_mut().scroll;
+        (bar.bar_width, bar.floating_width, bar.floating_allocated_width) = (6.0, 5.0, 9.0);
+        ScrollArea::vertical().id_salt("oyun-listesi").max_height(h).auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let here = self.page == Page::Clips;
+            let all = (String::new(), self.lib.clips.len());
+            let fixed = [(&all, false, ic::CLIPS), (&all, true, ic::STAR_ON)];
+            for (g, fav, ico) in fixed.into_iter().chain(self.lib.games.iter().map(|g| (g, false, ""))) {
+                let on = here && self.filter == g.0 && self.fav_only == fav;
+                let name = if fav { "Favoriler" } else if g.0.is_empty() { "Tüm klipler" } else { &g.0 };
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, name));
+                let id = Id::new(("oyun-satiri", name, fav));
+                let (s, v) = (hot(ui.ctx(), id, on, 0.2), hot(ui.ctx(), id.with("ust"), resp.hovered(), 0.14));
+                let p = ui.painter();
+                p.rect_filled(r, 9, CARD_HI.gamma_multiply((s * 0.9).max(v * 0.5)));
+                let tile = Rect::from_center_size(r.left_center() + vec2(21.0, 0.0), vec2(22.0, 22.0));
+                if ico.is_empty() {
+                    let c = game_color(name);
+                    p.rect_filled(tile, 7, c.gamma_multiply(0.22 + 0.1 * s.max(v)));
+                    p.text(tile.center(), Align2::CENTER_CENTER, name.chars().next().unwrap_or('?').to_uppercase(), FontId::new(12.5, semi()), c);
+                } else {
+                    p.text(tile.center(), Align2::CENTER_CENTER, ico, FontId::new(14.0, icons()), if fav { GOLD } else { DIM });
+                }
+                let col = DIM.lerp_to_gamma(TEXT, s.max(v));
+                let n = p.layout_no_wrap(if fav { String::new() } else { g.1.to_string() }, FontId::proportional(12.0), DIM);
+                let right = r.right() - 10.0 - n.size().x;
+                p.galley(pos2(right, r.center().y - n.size().y / 2.0), n, DIM);
+                let mut job = text::LayoutJob::simple_singleline(name.into(), FontId::new(13.0, semi()), col);
+                job.wrap = text::TextWrapping::truncate_at_width(right - r.left() - 48.0);
+                let t = p.layout_job(job);
+                p.galley(pos2(r.left() + 40.0, r.center().y - t.size().y / 2.0), t, col);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
+                    pick = Some((g.0.clone(), fav));
+                }
+            }
+        });
+        if let Some((g, fav)) = pick {
+            (self.filter, self.fav_only) = (g, fav);
+            if self.page != Page::Clips {
+                self.go(Page::Clips);
+            }
+            new_scene(ui.ctx());
+        }
+        // Bilgi kutusu tıklanmaz
+        let r = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().bottom() - FOOT + 12.0), ui.max_rect().max);
+        let p = ui.painter();
+        p.rect_filled(r, 12, CARD);
+        let (free, total) = self.lib.disk;
+        p.text(r.min + vec2(12.0, 17.0), Align2::LEFT_CENTER, format!("{} klip · {}", self.lib.clips.len(), fmt_size(self.lib.bytes)), FontId::new(12.5, semi()), TEXT);
+        if total > 0 {
+            p.text(r.min + vec2(12.0, 36.0), Align2::LEFT_CENTER, format!("Diskte {} boş", fmt_size(free)), FontId::proportional(12.0), DIM);
+            let bar = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 17.0), pos2(r.right() - 12.0, r.bottom() - 11.0));
+            let used = 1.0 - free as f32 / total as f32;
+            p.rect_filled(bar, 3, RAIL.gamma_multiply(0.75));
+            p.rect_filled(bar.with_max_x(bar.left() + bar.width() * used), 3, if used > 0.93 { RED } else { ACCENT });
         }
     }
 

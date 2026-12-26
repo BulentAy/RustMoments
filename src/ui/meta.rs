@@ -1,5 +1,5 @@
 //! Klip başına favori, açıklama ve paylaşım geçmişi (clips.json).
-use crate::media::export::Edit;
+use crate::media::export::{Cover, Edit};
 use crate::util::{config_dir, log};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +28,9 @@ pub struct Meta {
     /// Kanal düzeyleri (0 = kapalı)
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub gain: BTreeMap<String, f32>,
+    /// Gizlenen yerler; program kapansa da klip açık hâliyle paylaşılmasın
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<Cover>,
 }
 
 impl Meta {
@@ -49,12 +52,14 @@ impl Meta {
                 a.volume = if a.muted { 1.0 } else { g };
             }
         }
+        e.covers = self.covers.clone();
         *e != old
     }
 
     /// Düzenlemeyi saklar; `None` ya da klibin tamamı kesimi siler
     pub fn keep(&mut self, d: Option<&Edit>, dur: f64) {
         self.trim = None;
+        self.covers = d.map(|d| d.covers.clone()).unwrap_or_default();
         self.cut = d.map(|d| d.segments.clone()).filter(|v| *v != [(0.0, dur)]).unwrap_or_default();
         self.gain = d.into_iter().flat_map(|d| &d.audio).filter(|a| a.muted || a.volume != 1.0).map(|a| (a.name.clone(), if a.muted { 0.0 } else { a.volume })).collect();
     }
@@ -187,6 +192,12 @@ mod tests {
         let mut e2 = Edit::new(&i);
         assert!(k.apply(&mut e2, 60.0));
         assert!(e2 == e);
+        // Gizlenen yer program yeniden açılınca da durur
+        e.covers.push(Cover { image: None, color: [0; 3], x: 0.5, y: 0.5, w: 0.2, h: 0.2, start: 0.0, end: 60.0 });
+        k.keep(Some(&e), 60.0);
+        let r: Meta = serde_json::from_slice(&serde_json::to_vec(&k).unwrap()).unwrap();
+        let mut e3 = Edit::new(&i);
+        assert!(r.apply(&mut e3, 60.0) && e3 == e);
         k.keep(None, 60.0);
         assert!(k == Meta::default());
         assert!(!Meta { trim: Some((9.0, 9.05)), ..Default::default() }.apply(&mut Edit::new(&i), 60.0));

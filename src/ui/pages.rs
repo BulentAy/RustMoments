@@ -98,7 +98,8 @@ impl App {
     pub fn clips_page(&mut self, ui: &mut Ui) {
         appear(ui, 0.0, |ui| {
             ui.horizontal(|ui| {
-                ui.label(strong("Klipler", 26.0));
+                let title = if !self.filter.is_empty() { &self.filter } else if self.fav_only { "Favoriler" } else { "Klipler" };
+                ui.label(strong(title, 26.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
                     if icon_button(ui, ic::FOLDER, "Klasörü aç", true).clicked() {
@@ -122,38 +123,6 @@ impl App {
         ui.add_space(4.0);
         appear(ui, 0.03, |ui| self.status_bar(ui));
         ui.add_space(6.0);
-        let mut games: Vec<(String, usize)> = vec![];
-        for c in &self.lib.clips {
-            match games.iter_mut().find(|g| g.0 == c.game) {
-                Some(g) => g.1 += 1,
-                None => games.push((c.game.clone(), 1)),
-            }
-        }
-        games.sort_by(|a, b| b.1.cmp(&a.1));
-        if !games.iter().any(|g| g.0 == self.filter) {
-            self.filter.clear();
-        }
-        if !games.is_empty() {
-            let was = (self.filter.clone(), self.fav_only);
-            appear(ui, 0.04, |ui| ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                if chip(ui, &format!("Tümü  {}", self.lib.clips.len()), self.filter.is_empty()).clicked() {
-                    self.filter.clear();
-                }
-                if chip(ui, "Favoriler", self.fav_only).clicked() {
-                    self.fav_only = !self.fav_only;
-                }
-                for (g, n) in games.iter().take(40) {
-                    if chip(ui, &format!("{g}  {n}"), self.filter == *g).clicked() {
-                        self.filter = g.clone();
-                    }
-                }
-            }));
-            if was != (self.filter.clone(), self.fav_only) {
-                new_scene(ui.ctx());
-            }
-            ui.add_space(10.0);
-        }
         let list = self.visible();
         if list.is_empty() {
             self.empty(ui);
@@ -161,11 +130,15 @@ impl App {
         }
         let gap = 18.0;
         let w = ui.available_width() - 20.0;
-        let cols = ((w + gap) / (264.0 + gap)).floor().max(1.0);
-        let cw = (w - gap * (cols - 1.0)) / cols;
-        let th = (cw * 9.0 / 16.0).round();
-        let ch = th + 66.0;
-        let cols = cols as usize;
+        // Ekrana iki sıra, altı büyük klip; çok geniş pencerede iki sıra sığana dek sütun eklenir
+        let size = |cols: usize| {
+            let cw = (w - gap * (cols - 1) as f32) / cols as f32;
+            let th = (cw * 9.0 / 16.0).round();
+            (cw, th, th + 66.0)
+        };
+        let room = ui.available_height();
+        let cols = (3..8).find(|&n| size(n).2 * 2.0 + gap <= room * 1.12).unwrap_or(3);
+        let (cw, th, ch) = size(cols);
         ui.spacing_mut().item_spacing = vec2(gap, gap);
         let mut out = ScrollArea::vertical().auto_shrink(false).show_rows(ui, ch, list.len().div_ceil(cols), |ui, rows| {
             let first = rows.start;

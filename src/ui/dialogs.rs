@@ -1,5 +1,5 @@
 //! Paylaş / dışa aktar / yeniden adlandır / sil pencereleri.
-use super::app::{share_dir, App};
+use super::app::{share_dir, App, Pick};
 use super::theme::*;
 use crate::config::{Codec, Webhook};
 use crate::discord;
@@ -53,15 +53,21 @@ pub enum Dialog {
     Import(Option<Found>),
 }
 
-/// Klasör ya da .exe seçtirir (kendi iş parçacığında çağrılır).
-pub fn file_dialog(owner: isize, folder: bool) -> Option<PathBuf> {
+/// Klasör, .exe ya da resim seçtirir (kendi iş parçacığında çağrılır).
+pub fn file_dialog(owner: isize, what: Pick) -> Option<PathBuf> {
+    // Denemelerde kullanıcının ekranında pencere açılmaz
+    if let Some(p) = std::env::var_os("RUSTMOMENT_IMAGE").filter(|_| cfg!(feature = "uitest") && what == Pick::Image) {
+        return Some(p.into());
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-        if folder {
+        if what == Pick::ClipsDir {
             d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
         } else {
-            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: windows::core::w!("Uygulama"), pszSpec: windows::core::w!("*.exe") }]).ok()?;
+            use windows::core::w;
+            let (name, spec) = if what == Pick::Image { (w!("Resim"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp")) } else { (w!("Uygulama"), w!("*.exe")) };
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }]).ok()?;
         }
         d.Show(Some(HWND(owner as _))).ok()?;
         let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
