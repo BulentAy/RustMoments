@@ -30,7 +30,7 @@ Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kap
 
 ## SteelSeries kliplerini aktarma
 
-Kayıt ayarları > Genel > **Klipleri aktar**. Aynı diskteki klipler ek yer kaplamaz, başka diskteyse kopyalanır. Yeniden çalıştırırsan yalnızca yeni klipler gelir. Klibe SteelSeries'te eklenmiş yazılar aktarılmaz.
+Kayıt ayarları > Genel > **Klipleri aktar** > **SteelSeries GG**. Aynı diskteki klipler ek yer kaplamaz, başka diskteyse kopyalanır. Yeniden çalıştırırsan yalnızca yeni klipler gelir. Klibe SteelSeries'te eklenmiş yazılar aktarılmaz.
 
 ## Güncelleme
 

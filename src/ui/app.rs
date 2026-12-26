@@ -29,7 +29,6 @@ pub enum Page {
     Capture,
     Mic,
     Games,
-    Discord,
 }
 
 pub struct Job {
@@ -91,6 +90,7 @@ pub struct App {
     pub meters: [(String, Option<SpeakerMeter>); 2],
     pub mic: Option<MicTest>,
     pub procs: Vec<Proc>,
+    pub icons: super::appicon::AppIcons,
     pub binding: Option<u8>,
     picker: Option<(Pick, Receiver<Option<PathBuf>>)>,
     close_warned: Option<Instant>,
@@ -119,7 +119,6 @@ impl App {
             Ok("capture") => Page::Capture,
             Ok("mic") => Page::Mic,
             Ok("games") => Page::Games,
-            Ok("discord") => Page::Discord,
             _ => Page::Clips,
         };
         Self {
@@ -155,6 +154,7 @@ impl App {
             meters: Default::default(),
             mic: None,
             procs: vec![],
+            icons: Default::default(),
             binding: None,
             picker: None,
             close_warned: None,
@@ -383,7 +383,6 @@ impl App {
                 Page::Capture => self.capture_page(ui),
                 Page::Mic => self.mic_page(ui),
                 Page::Games => self.games_page(ui),
-                Page::Discord => self.discord_page(ui),
                 });
             });
         }
@@ -412,11 +411,10 @@ impl App {
         ui.add_space(14.0);
         ui.spacing_mut().item_spacing.y = 4.0;
         let pages = [
-            (Page::Clips, ic::CLIPS, "Klipler"),
-            (Page::Capture, ic::CAPTURE, "Kayıt ayarları"),
-            (Page::Mic, ic::VOLUME, "Ses ayarları"),
-            (Page::Games, ic::GAME, "Oyunlar"),
-            (Page::Discord, ic::CHAT, "Discord"),
+            (Page::Clips, ic::CLIPS, "Klipler", Color32::from_rgb(134, 146, 255)),
+            (Page::Capture, ic::CAPTURE, "Kayıt ayarları", Color32::from_rgb(244, 104, 104)),
+            (Page::Mic, ic::VOLUME, "Ses ayarları", Color32::from_rgb(66, 200, 142)),
+            (Page::Games, ic::GAME, "Oyunlar", ORANGE),
         ];
         // Seçim zemini sayfadan sayfaya kayar
         let top = ui.cursor().min;
@@ -426,7 +424,7 @@ impl App {
         let sel = Rect::from_min_size(top + vec2(0.0, y), vec2(w, h));
         ui.painter().rect_filled(sel, 10, CARD_HI);
         ui.painter().rect_filled(Rect::from_center_size(sel.left_center() + vec2(1.0, 0.0), vec2(4.0, 22.0)), 2, Color32::WHITE);
-        for (p, i, t) in pages {
+        for (p, i, t, tint) in pages {
             let on = self.page == p;
             let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, t));
@@ -434,8 +432,10 @@ impl App {
             ui.painter().rect_filled(r, 10, CARD.gamma_multiply(v * (1.0 - s)));
             let c = DIM.lerp_to_gamma(TEXT, s.max(v));
             let dx = 3.0 * v.max(s);
-            ui.painter().text(r.left_center() + vec2(22.0 + dx, 0.0), Align2::CENTER_CENTER, i, FontId::new(17.0, icons()), c);
-            ui.painter().text(r.left_center() + vec2(42.0 + dx, 0.0), Align2::LEFT_CENTER, t, FontId::new(14.5, semi()), c);
+            let at = r.left_center() + vec2(26.0 + dx, 0.0);
+            ui.painter().rect_filled(Rect::from_center_size(at, vec2(30.0, 30.0)), 8, tint.gamma_multiply(0.16 + 0.08 * s.max(v)));
+            ui.painter().text(at, Align2::CENTER_CENTER, i, FontId::new(16.0, icons()), tint);
+            ui.painter().text(r.left_center() + vec2(52.0 + dx, 0.0), Align2::LEFT_CENTER, t, FontId::new(14.5, semi()), c);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
                 self.go(p);
             }

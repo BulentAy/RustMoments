@@ -1,4 +1,4 @@
-//! Klipler, Yakalama, Mikrofon, Oyunlar ve Discord sayfaları.
+//! Klipler, Yakalama, Mikrofon ve Oyunlar sayfaları.
 use super::app::{App, Pick};
 use super::dialogs::Dialog;
 use super::mic::MicTest;
@@ -300,8 +300,8 @@ impl App {
                 ui.label(dim(format!("Bir oyun aç; RustMoment onu kendiliğinden algılar.\nGüzel bir an yaşayınca {} tuşuna bas, son {} saniye buraya kaydedilir.", self.cfg.hotkey_clip.label(), self.cfg.clip_seconds)));
                 if self.steelseries {
                     ui.add_space(14.0);
-                    if button(ui, ic::FOLDER, "SteelSeries kliplerimi aktar", Some(ACCENT), self.finding.is_none() && self.job.is_none()).clicked() {
-                        self.find_steelseries();
+                    if button(ui, ic::FOLDER, "Başka programdan klipleri aktar", Some(ACCENT), self.finding.is_none() && self.job.is_none()).clicked() {
+                        self.dialog = Some(Dialog::Sources);
                     }
                 }
             } else {
@@ -399,6 +399,7 @@ impl App {
                 row(ui, "“Klip alındı” yazısı", "Ekranın sağ üstünde kısa süre görünür; videoya girmez", |ui| toggle(ui, &mut self.cfg.overlay));
                 row(ui, "Ses çal", "Kapatırsan klip sessizce alınır", |ui| toggle(ui, &mut self.cfg.sound));
             });
+            card(ui, |ui| self.channels(ui));
             card(ui, |ui| {
                 ui.label(strong("Güncelleme", 16.0));
                 row(ui, "Otomatik güncelle", "Kapatırsan yeni sürüm yalnızca sen denetleyince iner", |ui| toggle(ui, &mut self.cfg.auto_update));
@@ -416,9 +417,9 @@ impl App {
                         self.pick(Pick::ClipsDir);
                     }
                 });
-                row(ui, "SteelSeries Moments", if self.steelseries { "Oradaki kliplerini buraya getir; asılları yerinde kalır" } else { "Bu bilgisayarda bulunamadı" }, |ui| {
-                    if button(ui, ic::FOLDER, if self.finding.is_some() { "Aranıyor…" } else { "Klipleri aktar" }, None, self.steelseries && self.finding.is_none() && self.job.is_none()).clicked() {
-                        self.find_steelseries();
+                row(ui, "Başka programdan klipleri aktar", "Kliplerin buraya gelir, asılları yerinde kalır", |ui| {
+                    if button(ui, ic::FOLDER, if self.finding.is_some() { "Aranıyor…" } else { "Klipleri aktar" }, None, self.finding.is_none() && self.job.is_none()).clicked() {
+                        self.dialog = Some(Dialog::Sources);
                     }
                 });
                 row(ui, "Windows ile başlat", "Yalnızca hafif arka plan servisi açılır", |ui| toggle(ui, &mut self.cfg.autostart));
@@ -585,7 +586,7 @@ impl App {
                 for w in &procs {
                     let game = detect::looks_like_game(&self.cfg, &w.exe, &w.title);
                     let name = detect::game_name(&w.exe, &w.title);
-                    row(ui, &name, &file(&w.exe), |ui| {
+                    self.icons.row(ui, &w.exe, &name, &file(&w.exe), |ui| {
                         if game {
                             if button(ui, "", "Oyun değil", None, true).clicked() {
                                 self.cfg.games_added.retain(|x| !x.eq_ignore_ascii_case(&w.exe));
@@ -618,7 +619,7 @@ impl App {
                     }
                     let mut del = None;
                     for (i, e) in l.iter().enumerate() {
-                        row(ui, &file(e), e, |ui| {
+                        self.icons.row(ui, e, &file(e), e, |ui| {
                             if icon_button(ui, ic::CLOSE, "Kaldır", true).clicked() {
                                 del = Some(i);
                             }
@@ -632,39 +633,25 @@ impl App {
         });
     }
 
-    pub fn discord_page(&mut self, ui: &mut Ui) {
-        page_title(ui, "Discord", "Klipleri tek tıkla bir kanala gönder ya da panoya kopyalayıp istediğin sohbete yapıştır.");
-        scroll(ui, |ui| {
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(strong("Kanallar", 16.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, ic::ADD, "Kanal ekle", Some(ACCENT), true).clicked() {
-                            self.dialog = Some(Dialog::Webhook { name: String::new(), url: String::new(), err: String::new() });
-                        }
-                    });
-                });
-                if self.cfg.webhooks.is_empty() {
-                    ui.label(dim("Henüz kanal yok. Bir kanal eklemek için o sunucuda “Webhook'ları Yönet” iznin olmalı.\nİznin yoksa ya da özel mesaja göndereceksen paylaşırken “Panoya kopyala” seçeneğini kullan."));
-                }
-                let mut del = None;
-                for (i, w) in self.cfg.webhooks.iter().enumerate() {
-                    row(ui, &w.name, "Adres bu bilgisayarda şifreli saklanır", |ui| {
-                        if icon_button(ui, ic::DELETE, "Kaldır", true).clicked() {
-                            del = Some(i);
-                        }
-                    });
-                }
-                if let Some(i) = del {
-                    self.cfg.webhooks.remove(i);
-                }
-            });
-            card(ui, |ui| {
-                row(ui, "Varsayılan boyut sınırı", "Klip sınıra sığacak şekilde küçültülür; Orijinal'de hiç sıkıştırılmaz", |ui| {
-                    segmented(ui, &mut self.cfg.discord_limit_mb, &[(500, "500 MB"), (100, "100 MB"), (50, "50 MB"), (10, "10 MB"), (0, "Orijinal")])
-                });
-            });
+    /// Tek tıkla paylaşılacak Discord kanalları
+    fn channels(&mut self, ui: &mut Ui) {
+        ui.label(strong("Paylaşım", 16.0));
+        row(ui, "Discord kanalları", "Ekleyince klibi o kanala tek tıkla gönderirsin; sunucuda “Webhook'ları Yönet” iznin olmalı", |ui| {
+            if button(ui, ic::ADD, "Kanal ekle", None, true).clicked() {
+                self.dialog = Some(Dialog::Webhook { name: String::new(), url: String::new(), err: String::new() });
+            }
         });
+        let mut del = None;
+        for (i, w) in self.cfg.webhooks.iter().enumerate() {
+            row(ui, &w.name, "Adres bu bilgisayarda şifreli saklanır", |ui| {
+                if icon_button(ui, ic::DELETE, "Kaldır", true).clicked() {
+                    del = Some(i);
+                }
+            });
+        }
+        if let Some(i) = del {
+            self.cfg.webhooks.remove(i);
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 //! Arayüz süreci. Yalnızca açıkken vardır; kapatınca tüm belleği geri verilir.
 mod app;
+mod appicon;
 mod dialogs;
 mod editor;
 mod library;

@@ -47,6 +47,8 @@ pub enum Dialog {
     Rename { path: PathBuf, name: String },
     Delete(PathBuf),
     Webhook { name: String, url: String, err: String },
+    /// Hangi programdan aktarılacağı
+    Sources,
     /// SteelSeries kliplerini aktar
     Import(Option<Found>),
 }
@@ -164,9 +166,26 @@ impl App {
                     }
                     keep = !ok && !no;
                 }
+                Dialog::Sources => {
+                    ui.label(strong("Başka programdan klipleri aktar", 20.0));
+                    ui.label(dim("Kliplerinin olduğu programı seç."));
+                    ui.add_space(6.0);
+                    row(ui, "SteelSeries GG", if self.steelseries { "Moments klipleri" } else { "Bu bilgisayarda bulunamadı" }, |ui| {
+                        if button(ui, "", "Seç", Some(ACCENT), self.steelseries).clicked() {
+                            self.find_steelseries();
+                            keep = false;
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, "", "Vazgeç", None, true).clicked() {
+                            keep = false;
+                        }
+                    });
+                }
                 Dialog::Import(f) => {
                     let Some(x) = f else { return };
-                    ui.label(strong("SteelSeries klipleri aktarılsın mı?", 20.0));
+                    ui.label(strong("SteelSeries GG klipleri aktarılsın mı?", 20.0));
                     ui.label(format!("{} klip bulundu ({}).", x.len(), fmt_size(x.bytes)));
                     ui.label(dim("Oyunlarına göre ayrılır; tarihleri, kırpmaları ve ses ayarları da gelir. SteelSeries'teki asılları olduğu gibi kalır."));
                     if x.already > 0 {

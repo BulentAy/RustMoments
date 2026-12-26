@@ -180,7 +180,6 @@ pub mod ic {
     pub const CAPTURE: &str = "\u{E714}";
     pub const MIC: &str = "\u{E720}";
     pub const GAME: &str = "\u{E7FC}";
-    pub const CHAT: &str = "\u{E8BD}";
     pub const SHARE: &str = "\u{E72D}";
     pub const CUT: &str = "\u{E8C6}";
     pub const UNDO: &str = "\u{E7A7}";
