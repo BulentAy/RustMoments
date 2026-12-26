@@ -1,0 +1,29 @@
+#![windows_subsystem = "windows"]
+use rustmoment::{daemon, install, ipc, ui, util};
+
+fn main() {
+    unsafe {
+        use windows::Win32::UI::HiDpi::*;
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    let r = match arg.as_str() {
+        "--daemon" => daemon::run(),
+        "--uninstall" => install::uninstall(),
+        // Servisin tepsi menüsünden açılır
+        "--ui" => ui::run(),
+        _ => {
+            // Normal açılış: kayıt servisi yoksa başlat, sonra arayüzü göster
+            if ipc::daemon_window().is_none() {
+                if let Err(e) = util::spawn_self(&["--daemon"]) {
+                    daemon::toast::message_box(&format!("Kayıt servisi başlatılamadı: {e}"));
+                }
+            }
+            ui::run()
+        }
+    };
+    if let Err(e) = r {
+        util::log(&format!("ölümcül: {e}"));
+        daemon::toast::message_box(&e);
+    }
+}

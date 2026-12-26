@@ -1,0 +1,5 @@
+[build]
+rustflags = [
+  # Hedef bilgisayarda Visual C++ paketi gerekmesin
+  "-C", "target-feature=+crt-static",
+]

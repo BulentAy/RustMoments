@@ -1,0 +1,243 @@
+use crate::util::{config_dir, default_clips_dir, Ctx, Res};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum CaptureMode {
+    /// Yalnızca oyun algılanınca
+    Game,
+    /// Her zaman ana ekran
+    Desktop,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Hotkey {
+    /// MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4, MOD_WIN=8
+    pub mods: u32,
+    pub vk: u32,
+}
+
+impl Hotkey {
+    pub fn label(&self) -> String {
+        if self.vk == 0 {
+            return "Atanmadı".into();
+        }
+        let mut s = String::new();
+        for (bit, n) in [(2, "Ctrl + "), (1, "Alt + "), (4, "Shift + "), (8, "Win + ")] {
+            if self.mods & bit != 0 {
+                s.push_str(n);
+            }
+        }
+        s + &vk_name(self.vk)
+    }
+}
+
+pub fn vk_name(vk: u32) -> String {
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).unwrap().to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0x60..=0x69 => format!("Num {}", vk - 0x60),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "Page Up".into(),
+        0x22 => "Page Down".into(),
+        0x20 => "Space".into(),
+        0x25 => "Sol".into(),
+        0x26 => "Yukarı".into(),
+        0x27 => "Sağ".into(),
+        0x28 => "Aşağı".into(),
+        _ => format!("Tuş 0x{vk:02X}"),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct MicConfig {
+    pub enabled: bool,
+    /// Boş = Windows varsayılanı
+    pub device: String,
+    pub gain_db: f32,
+    pub highpass: bool,
+    /// Yapay zekâ (RNNoise) gürültü engelleme
+    pub ai_nr: bool,
+    pub ai_strength: f32,
+    pub gate: bool,
+    pub gate_db: f32,
+    pub comp: bool,
+    /// 0..1
+    pub comp_amount: f32,
+    pub smart_volume: bool,
+    pub eq: bool,
+    pub eq_db: [f32; 10],
+}
+
+impl Default for MicConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            device: String::new(),
+            gain_db: 0.0,
+            highpass: true,
+            ai_nr: true,
+            ai_strength: 0.7,
+            gate: false,
+            gate_db: -45.0,
+            comp: true,
+            comp_amount: 0.35,
+            smart_volume: false,
+            eq: false,
+            eq_db: [0.0; 10],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Webhook {
+    pub name: String,
+    /// DPAPI ile şifrelenmiş URL (hex)
+    pub secret: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Config {
+    pub enabled: bool,
+    pub mode: CaptureMode,
+    pub clip_seconds: u32,
+    pub fps: u32,
+    /// 0 = kaynak çözünürlüğü
+    pub height: u32,
+    pub codec: Codec,
+    pub bitrate_mbps: u32,
+    pub ring_in_ram: bool,
+    pub clips_dir: String,
+    pub hotkey_clip: Hotkey,
+    pub hotkey_record: Hotkey,
+    pub autostart: bool,
+    pub sound: bool,
+    pub overlay: bool,
+    pub cursor: bool,
+    pub game_audio: bool,
+    pub game_volume: f32,
+    /// Dinlenecek hoparlör; boş = otomatik (yalnızca oyunun sesi)
+    pub game_device: String,
+    /// Discord, TeamSpeak, Mumble
+    pub chat_audio: bool,
+    pub chat_volume: f32,
+    /// Dinlenecek hoparlör; boş = otomatik (sohbet uygulamaları)
+    pub chat_device: String,
+    /// "Ses" kanalına müzik, tarayıcı vb. de girsin
+    pub other_apps: bool,
+    pub mic: MicConfig,
+    pub games_added: Vec<String>,
+    pub games_blocked: Vec<String>,
+    pub webhooks: Vec<Webhook>,
+    /// 0 = orijinal, sıkıştırma yok
+    pub discord_limit_mb: u32,
+    /// Klip izlerken ses düzeyi; dosyayı etkilemez
+    pub preview_volume: f32,
+    /// Yeni sürümleri GitHub'dan kendiliğinden al
+    pub auto_update: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: CaptureMode::Game,
+            clip_seconds: 30,
+            fps: 60,
+            height: 0,
+            codec: Codec::H264,
+            bitrate_mbps: 20,
+            ring_in_ram: false,
+            clips_dir: default_clips_dir().to_string_lossy().into_owned(),
+            hotkey_clip: Hotkey { mods: 1, vk: 0x79 },
+            hotkey_record: Hotkey { mods: 1, vk: 0x78 },
+            autostart: false,
+            sound: true,
+            overlay: true,
+            cursor: false,
+            game_audio: true,
+            game_volume: 1.0,
+            game_device: String::new(),
+            chat_audio: true,
+            chat_volume: 1.0,
+            chat_device: String::new(),
+            other_apps: false,
+            mic: MicConfig::default(),
+            games_added: vec![],
+            games_blocked: vec![],
+            webhooks: vec![],
+            discord_limit_mb: 10,
+            preview_volume: 1.0,
+            auto_update: true,
+        }
+    }
+}
+
+impl Config {
+    fn path() -> PathBuf {
+        config_dir().join("config.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::path();
+        let Ok(text) = std::fs::read_to_string(&path) else { return Self::default() };
+        match serde_json::from_str::<Self>(&text) {
+            Ok(mut c) => {
+                c.clamp();
+                c
+            }
+            Err(e) => {
+                crate::util::log(&format!("config okunamadı, varsayılana dönülüyor: {e}"));
+                let _ = std::fs::copy(&path, path.with_extension("bozuk.json"));
+                Self::default()
+            }
+        }
+    }
+
+    fn clamp(&mut self) {
+        self.clip_seconds = self.clip_seconds.clamp(10, 600);
+        self.fps = self.fps.clamp(24, 240);
+        self.bitrate_mbps = self.bitrate_mbps.clamp(2, 150);
+        if self.clips_dir.trim().is_empty() {
+            self.clips_dir = default_clips_dir().to_string_lossy().into_owned();
+        }
+    }
+
+    pub fn save(&self) -> Res<()> {
+        let path = Self::path();
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).ctx("config")?).ctx("config yazılamadı")?;
+        std::fs::rename(&tmp, &path).ctx("config yazılamadı")
+    }
+
+    /// Bu alanlar değişince kayıt motorunun yeniden başlaması gerekir.
+    pub fn needs_restart(&self, o: &Self) -> bool {
+        self.enabled != o.enabled
+            || self.mode != o.mode
+            || self.clip_seconds != o.clip_seconds
+            || self.fps != o.fps
+            || self.height != o.height
+            || self.codec != o.codec
+            || self.bitrate_mbps != o.bitrate_mbps
+            || self.ring_in_ram != o.ring_in_ram
+            || self.cursor != o.cursor
+            || self.game_audio != o.game_audio
+            || self.chat_audio != o.chat_audio
+            || self.game_device != o.game_device
+            || self.chat_device != o.chat_device
+            || self.other_apps != o.other_apps
+            || self.mic.enabled != o.mic.enabled
+            || self.mic.device != o.mic.device
+    }
+}
