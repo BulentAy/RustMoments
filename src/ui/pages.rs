@@ -328,9 +328,10 @@ impl App {
     }
 
     fn hotkey(&mut self, ui: &mut Ui, which: u8) {
-        let cur = if which == 0 { self.cfg.hotkey_clip } else { self.cfg.hotkey_record };
+        let all = [self.cfg.hotkey_clip, self.cfg.hotkey_record, self.cfg.hotkey_mode];
+        let cur = all[which as usize];
         let on = self.binding == Some(which);
-        let label = if on { "Tuşa bas… (Esc: vazgeç)".into() } else { cur.label() };
+        let label = if on { if which == 2 && cur.vk != 0 { "Tuşa bas… (Esc: vazgeç, Backspace: kaldır)" } else { "Tuşa bas… (Esc: vazgeç)" }.into() } else { cur.label() };
         if button(ui, "", &label, on.then_some(ACCENT), true).clicked() {
             self.binding = Some(which);
         }
@@ -344,6 +345,9 @@ impl App {
             if let Some((k, m)) = hit {
                 if k == Key::Escape {
                     self.binding = None;
+                } else if k == Key::Backspace && which == 2 {
+                    self.cfg.hotkey_mode = Hotkey { mods: 0, vk: 0 };
+                    self.binding = None;
                 } else if let Some(vk) = key_vk(k) {
                     let mods = m.alt as u32 | (m.ctrl as u32) << 1 | (m.shift as u32) << 2;
                     let f = (0x70..=0x87).contains(&vk) || matches!(vk, 0x2D | 0x2E | 0x21..=0x24);
@@ -351,7 +355,11 @@ impl App {
                         self.note("Harf ve rakamlar için Ctrl, Alt veya Shift ekleyin; yoksa tuş oyunda çalışmaz", true);
                     } else {
                         let h = Hotkey { mods, vk };
-                        *(if which == 0 { &mut self.cfg.hotkey_clip } else { &mut self.cfg.hotkey_record }) = h;
+                        if (0..3).any(|i| i != which as usize && all[i] == h) {
+                            self.note(format!("{} başka bir kısayolda kullanılıyor", h.label()), true);
+                        } else {
+                            *[&mut self.cfg.hotkey_clip, &mut self.cfg.hotkey_record, &mut self.cfg.hotkey_mode][which as usize] = h;
+                        }
                     }
                     self.binding = None;
                 }
@@ -375,6 +383,7 @@ impl App {
                 ui.separator();
                 row(ui, "Klip kaydet", "", |ui| self.hotkey(ui, 0));
                 row(ui, "Kaydı başlat / durdur", "Uzun kayıtlar için", |ui| self.hotkey(ui, 1));
+                row(ui, "Tüm ekran / oyunlar geçişi", "“Ne yakalansın” ayarını değiştirir; tampondaki son saniyeler silinir", |ui| self.hotkey(ui, 2));
             });
             card(ui, |ui| {
                 let c = &mut self.cfg;

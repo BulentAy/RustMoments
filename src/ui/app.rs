@@ -321,6 +321,11 @@ impl App {
             if s.clips != self.status.clips {
                 self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
             }
+            // Kısayolla değişen ayar, arayüzdeki eski hâliyle ezilmesin
+            if s.modes != self.status.modes && self.cfg.mode == self.saved.mode {
+                self.cfg.mode = Config::load().mode;
+                self.saved.mode = self.cfg.mode;
+            }
             self.status = s;
         }
         if self.alive_at.elapsed() > Duration::from_secs(2) {

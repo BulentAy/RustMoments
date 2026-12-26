@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use toast::{chime, Toast};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
@@ -27,6 +27,7 @@ const WM_SAVED: u32 = WM_APP + 2;
 const WM_FOREGROUND: u32 = WM_APP + 3;
 const HK_CLIP: i32 = 1;
 const HK_REC: i32 = 2;
+const HK_MODE: i32 = 3;
 const TICK: usize = 1;
 
 struct App {
@@ -40,6 +41,10 @@ struct App {
     toast: Toast,
     error: String,
     hotkey_error: String,
+    /// Kısayollar Ctrl/Shift basılıyken de dinleniyor mu (yalnızca oyun öndeyken)
+    wide_keys: bool,
+    /// Oyun olduğu anlaşılan son ön pencere
+    game_fg: isize,
     retry_at: Instant,
     paused: bool,
     /// Kullanıcı yeni sürüme geçmek istedi
@@ -60,13 +65,33 @@ fn rgn_text(e: &str) -> String {
 impl App {
     fn register_hotkeys(&mut self) {
         self.hotkey_error.clear();
+        self.widen(false);
         unsafe {
-            for (id, k, what) in [(HK_CLIP, self.cfg.hotkey_clip, "Klip"), (HK_REC, self.cfg.hotkey_record, "Kayıt")] {
+            for (id, k, what) in [(HK_CLIP, self.cfg.hotkey_clip, "Klip"), (HK_REC, self.cfg.hotkey_record, "Kayıt"), (HK_MODE, self.cfg.hotkey_mode, "Ekran / oyun geçişi")] {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
                 let Hotkey { mods, vk } = k;
                 if vk != 0 && RegisterHotKey(Some(self.hwnd), id, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_err() {
                     self.hotkey_error = format!("{what} kısayolu ({}) başka bir uygulama tarafından kullanılıyor", k.label());
                     log(&self.hotkey_error);
+                }
+            }
+        }
+    }
+
+    /// Windows, fazladan bir tuş basılıyken kısayolu iletmez; oyunda koşarken ya da eğilirken de
+    /// çalışsın. Oyun dışında açılmaz ki başka programların kısayollarına karışmasın.
+    fn widen(&mut self, on: bool) {
+        if on == self.wide_keys {
+            return;
+        }
+        self.wide_keys = on;
+        unsafe {
+            for id in (HK_CLIP..=HK_MODE).flat_map(|k| (1..4).map(move |x| k | x << 4)) {
+                let _ = UnregisterHotKey(Some(self.hwnd), id);
+            }
+            if on {
+                for (id, k) in with_held(&[self.cfg.hotkey_clip, self.cfg.hotkey_record, self.cfg.hotkey_mode]) {
+                    let _ = RegisterHotKey(Some(self.hwnd), id, HOT_KEY_MODIFIERS(k.mods) | MOD_NOREPEAT, k.vk);
                 }
             }
         }
@@ -120,17 +145,27 @@ impl App {
                 self.error = err;
             }
         }
-        if !self.cfg.enabled || self.paused {
+        if !self.cfg.enabled || self.paused || self.engine.as_ref().is_some_and(|e| misplaced(self.cfg.mode, e.target.hwnd, e.recording_secs().is_some())) {
             self.engine = None;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        let here = fg.0 as isize;
+        let on = self.cfg.enabled && !self.paused;
+        let same = here != 0 && self.engine.as_ref().is_some_and(|e| e.target.hwnd == here);
+        let seek = self.cfg.mode == CaptureMode::Game && !e_recording(&self.engine);
+        let seen = if on && !same && (seek || self.game_fg != here) { detect::detect(&self.cfg, fg) } else { None };
+        if same || seen.is_some() {
+            self.game_fg = here;
+        }
+        self.widen(on && here != 0 && self.game_fg == here);
+        if !on {
         } else if self.cfg.mode == CaptureMode::Desktop {
             if self.engine.is_none() {
                 self.start(Self::desktop_target());
             }
         } else {
-            let fg = unsafe { GetForegroundWindow() };
-            let same = self.engine.as_ref().is_some_and(|e| e.target.hwnd == fg.0 as isize);
-            if !same && !e_recording(&self.engine) {
-                if let Some(t) = detect::detect(&self.cfg, fg) {
+            if !same && seek {
+                if let Some(t) = seen {
                     if self.engine.as_ref().is_none_or(|e| e.target.hwnd != t.hwnd) {
                         self.start(t);
                     }
@@ -162,7 +197,7 @@ impl App {
     }
 
     fn publish(&mut self) {
-        let mut s = Status { clips: self.status.clips, ..Default::default() };
+        let mut s = Status { clips: self.status.clips, modes: self.status.modes, ..Default::default() };
         s.state = if !self.cfg.enabled || self.paused { State::Disabled } else { State::Idle };
         if let Some(e) = &self.engine {
             s.state = if e.recording_secs().is_some() { State::Recording } else { State::Buffering };
@@ -235,6 +270,42 @@ impl App {
         self.publish();
     }
 
+    /// "Ne yakalansın" ayarını kısayolla değiştirir.
+    fn toggle_mode(&mut self) {
+        let mut c = self.cfg.clone();
+        let whole = c.mode == CaptureMode::Game;
+        c.mode = if whole { CaptureMode::Desktop } else { CaptureMode::Game };
+        if let Err(e) = c.save() {
+            self.toast_err("Ayar değiştirilemedi", &e);
+            return;
+        }
+        self.status.modes = (self.status.modes + 1) & 0xFF_FFFF;
+        if let Some(sh) = &self.shared {
+            sh.write(&self.status);
+        }
+        self.reload();
+        if !self.error.is_empty() {
+            let e = self.error.clone();
+            self.toast_err("Kayıt başlatılamadı", &e);
+            return;
+        }
+        let off = !self.cfg.enabled || self.paused;
+        let later = if off { "Yakalama kapalı, açılınca geçerli olur" } else { "Süren kayıt bitince geçerli olur" };
+        let (title, sub) = match (off || e_recording(&self.engine), whole) {
+            (false, true) => ("Tüm ekran kaydediliyor", format!("Oyunlara dönmek için {}", self.cfg.hotkey_mode.label())),
+            (false, false) => ("Yalnızca oyunlar kaydediliyor", format!("Tüm ekran için {}", self.cfg.hotkey_mode.label())),
+            (true, true) => ("Tüm ekran seçildi", later.into()),
+            (true, false) => ("Oyunlar seçildi", later.into()),
+        };
+        log(title);
+        if self.cfg.overlay {
+            self.toast.show(title, &sub, false);
+        }
+        if self.cfg.sound {
+            chime();
+        }
+    }
+
     fn saved(&mut self, r: Res<PathBuf>) {
         match r {
             Ok(p) => {
@@ -257,7 +328,7 @@ impl App {
     fn reload(&mut self) {
         let new = Config::load();
         let old = std::mem::replace(&mut self.cfg, new);
-        if old.hotkey_clip != self.cfg.hotkey_clip || old.hotkey_record != self.cfg.hotkey_record {
+        if old.hotkey_clip != self.cfg.hotkey_clip || old.hotkey_record != self.cfg.hotkey_record || old.hotkey_mode != self.cfg.hotkey_mode {
             self.register_hotkeys();
         }
         if old.autostart != self.cfg.autostart {
@@ -274,8 +345,30 @@ impl App {
             e.live.set(&self.cfg);
         }
         self.error.clear();
+        self.game_fg = 0;
         self.tick();
     }
+}
+
+/// Kısayolların Ctrl ve Shift basılıyken gelecek hâlleri: (kimlik, tuş)
+fn with_held(keys: &[Hotkey; 3]) -> Vec<(i32, Hotkey)> {
+    let mut v: Vec<(i32, Hotkey)> = vec![];
+    for (i, k) in keys.iter().enumerate().filter(|(_, k)| k.vk != 0) {
+        for extra in [2, 4, 6] {
+            let h = Hotkey { mods: k.mods | extra, ..*k };
+            // Ctrl + Alt + harf, AltGr ile yazılan @ € gibi karakterlerdir
+            let altgr = h.mods & 3 == 3 && matches!(h.vk, 0x20 | 0x30..=0x5A | 0xBA..);
+            if k.mods & extra == 0 && !altgr && !keys.contains(&h) && !v.iter().any(|x| x.1 == h) {
+                v.push((HK_CLIP + i as i32 | (extra as i32 / 2) << 4, h));
+            }
+        }
+    }
+    v
+}
+
+/// Motor seçili ayarın dışında bir şeyi mi kaydediyor; süren elle kayıt bölünmez
+fn misplaced(mode: CaptureMode, hwnd: isize, recording: bool) -> bool {
+    !recording && (mode == CaptureMode::Desktop) != (hwnd == 0)
 }
 
 fn e_recording(e: &Option<Engine>) -> bool {
@@ -309,9 +402,11 @@ fn tray(hwnd: HWND, op: NOTIFY_ICON_MESSAGE, s: &Status) {
         let mut d = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP, uCallbackMessage: WM_TRAY, ..Default::default() };
         let inst = GetModuleHandleW(None).unwrap_or_default();
         d.hIcon = LoadImageW(Some(inst.into()), PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED).map(|h| HICON(h.0)).unwrap_or_default();
+        let live = matches!(s.state, State::Buffering | State::Recording).then(|| live_icon(d.hIcon)).flatten();
+        d.hIcon = live.unwrap_or(d.hIcon);
         let t = match s.state {
             State::Idle => "RustMoment · oyun bekleniyor".to_string(),
-            State::Buffering => format!("RustMoment · {}", s.game),
+            State::Buffering => format!("RustMoment · {} kaydediliyor", s.game),
             State::Recording => format!("RustMoment · KAYIT · {}", s.game),
             State::Disabled => "RustMoment · yakalama kapalı".into(),
         };
@@ -319,6 +414,47 @@ fn tray(hwnd: HWND, op: NOTIFY_ICON_MESSAGE, s: &Status) {
             *a = b;
         }
         let _ = Shell_NotifyIconW(op, &d);
+        if let Some(h) = live {
+            let _ = DestroyIcon(h);
+        }
+    }
+}
+
+/// Kayıt alınırken gösterilen simge: köşesinde kırmızı nokta
+unsafe fn live_icon(base: HICON) -> Option<HICON> {
+    let mut i = ICONINFO::default();
+    GetIconInfo(base, &mut i).ok()?;
+    let mut b = BITMAP::default();
+    GetObjectW(i.hbmColor.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as _));
+    let (w, h) = (b.bmWidth, b.bmHeight);
+    let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    let mut px = vec![[0u8; 4]; (w * h) as usize];
+    let dc = GetDC(None);
+    let mut r = None;
+    if w > 0 && GetDIBits(dc, i.hbmColor, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS) == h {
+        red_dot(&mut px, w as usize);
+        if SetDIBits(Some(dc), i.hbmColor, 0, h as u32, px.as_ptr() as _, &bi, DIB_RGB_COLORS) == h {
+            r = CreateIconIndirect(&i).ok();
+        }
+    }
+    ReleaseDC(None, dc);
+    let _ = DeleteObject(i.hbmColor.into());
+    let _ = DeleteObject(i.hbmMask.into());
+    r
+}
+
+/// Sağ alta nokta koyar (BGRA); çevresindeki boşluk onu simgeden ayırır.
+fn red_dot(px: &mut [[u8; 4]], w: usize) {
+    let r = w as f32 * 0.25;
+    let c = w as f32 - r;
+    for (i, p) in px.iter_mut().enumerate() {
+        let d = ((i % w) as f32 + 0.5 - c).hypot((i / w) as f32 + 0.5 - c);
+        let dot = (r - d + 0.5).clamp(0.0, 1.0);
+        if dot > 0.0 {
+            *p = [67, 63, 242, (dot * 255.0) as u8];
+        } else {
+            p[3] = (p[3] as f32 * (d - r - w as f32 * 0.07).clamp(0.0, 1.0)) as u8;
+        }
     }
 }
 
@@ -386,9 +522,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     thread_local!(static TASKBAR: u32 = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     match m {
         WM_HOTKEY => {
-            with(|a| match wp.0 as i32 {
+            with(|a| match wp.0 as i32 & 0xF {
                 HK_CLIP => a.save_clip(),
                 HK_REC => a.toggle_record(),
+                HK_MODE => a.toggle_mode(),
                 _ => {}
             });
         }
@@ -463,6 +600,8 @@ pub fn run() -> Res<()> {
             toast: Toast::new(inst),
             error: String::new(),
             hotkey_error: String::new(),
+            wide_keys: false,
+            game_fg: 0,
             retry_at: Instant::now(),
             paused: false,
             restart: false,
@@ -491,5 +630,38 @@ pub fn run() -> Res<()> {
         }
         drop(app);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keys_work_while_running_and_crouching() {
+        let k = |mods, vk| Hotkey { mods, vk };
+        let v = with_held(&[k(1, 0x79), k(0, 0x78), k(0, 0)]);
+        for (id, h) in [(HK_CLIP, k(3, 0x79)), (HK_CLIP, k(5, 0x79)), (HK_CLIP, k(7, 0x79)), (HK_REC, k(2, 0x78)), (HK_REC, k(4, 0x78))] {
+            assert!(v.iter().any(|x| x.0 & 0xF == id && x.1 == h));
+        }
+        assert_eq!(v.len(), 6);
+        // AltGr ile yazılan karakterler oyunda da yazılabilsin
+        assert_eq!(with_held(&[k(1, 0x51), k(0, 0), k(0, 0)]), [(HK_CLIP | 2 << 4, k(5, 0x51))]);
+        // Başka işe atanmış tuş ezilmez, aynı tuş iki kez istenmez
+        let v = with_held(&[k(0, 0x79), k(2, 0x79), k(4, 0x79)]);
+        assert_eq!(v, [(HK_CLIP | 3 << 4, k(6, 0x79))]);
+    }
+    #[test]
+    fn recording_dot_sits_in_the_corner() {
+        let mut p = vec![[255u8; 4]; 256];
+        red_dot(&mut p, 16);
+        assert_eq!((p[0], p[12 * 16 + 12]), ([255; 4], [67, 63, 242, 255]));
+    }
+    #[test]
+    fn engine_follows_the_chosen_mode() {
+        use CaptureMode::*;
+        assert!(misplaced(Desktop, 7, false) && misplaced(Game, 0, false));
+        assert!(!misplaced(Desktop, 0, false) && !misplaced(Game, 7, false));
+        // Oyun yokken başlatılan elle kayıt da sürer
+        assert!(!misplaced(Desktop, 7, true) && !misplaced(Game, 0, true));
     }
 }

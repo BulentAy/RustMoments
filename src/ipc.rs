@@ -44,6 +44,7 @@ pub enum State {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Raw {
+    /// Alt 8 bit durum, üstü `Status::modes`; boyut eski sürümle aynı kalsın diye birlikte
     state: u32,
     pub buffer_secs: u32,
     pub fps_x10: u32,
@@ -65,6 +66,8 @@ pub struct Status {
     pub fps: f32,
     pub dropped: u32,
     pub clips: u32,
+    /// Kısayolla "ne yakalansın" değiştikçe artar; arayüz ayarı yeniden okur.
+    pub modes: u32,
     pub width: u32,
     pub height: u32,
     pub record_secs: u32,
@@ -114,7 +117,7 @@ impl Shared {
             b.seq.store(q, Ordering::Relaxed);
             fence(Ordering::SeqCst);
             let r = &mut b.raw;
-            r.state = s.state as u32;
+            r.state = s.state as u32 | s.modes << 8;
             r.buffer_secs = s.buffer_secs;
             r.fps_x10 = (s.fps * 10.0) as u32;
             r.dropped = s.dropped;
@@ -143,7 +146,7 @@ impl Shared {
                 std::thread::yield_now();
             }
             Status {
-                state: match raw.state {
+                state: match raw.state & 0xFF {
                     1 => State::Buffering,
                     2 => State::Recording,
                     3 => State::Disabled,
@@ -153,6 +156,7 @@ impl Shared {
                 fps: raw.fps_x10 as f32 / 10.0,
                 dropped: raw.dropped,
                 clips: raw.clips,
+                modes: raw.state >> 8,
                 width: raw.width,
                 height: raw.height,
                 record_secs: raw.record_secs,

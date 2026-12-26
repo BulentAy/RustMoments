@@ -121,6 +121,8 @@ pub struct Config {
     pub clips_dir: String,
     pub hotkey_clip: Hotkey,
     pub hotkey_record: Hotkey,
+    /// Tüm ekran ile oyunlar arasında geçiş; başta atanmamıştır
+    pub hotkey_mode: Hotkey,
     pub autostart: bool,
     pub sound: bool,
     pub overlay: bool,
@@ -162,6 +164,7 @@ impl Default for Config {
             clips_dir: default_clips_dir().to_string_lossy().into_owned(),
             hotkey_clip: Hotkey { mods: 1, vk: 0x79 },
             hotkey_record: Hotkey { mods: 1, vk: 0x78 },
+            hotkey_mode: Hotkey { mods: 0, vk: 0 },
             autostart: false,
             sound: true,
             overlay: true,
