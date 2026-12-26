@@ -244,29 +244,28 @@ impl App {
                                 }
                             }
                         });
-                        resp.context_menu(|ui| {
-                            ui.set_min_width(180.0);
-                            if ui.button("Düzenle").clicked() {
+                        menu(Popup::context_menu(&resp), 210.0, |ui| {
+                            if menu_item(ui, ic::CUT, "Düzenle", None, true) {
                                 new_scene(&ctx);
                                 self.open_editor(c);
                             }
-                            if ui.button("Discord'da paylaş").clicked() {
+                            if menu_item(ui, ic::SHARE, "Discord'da paylaş", None, true) {
                                 self.share_clip(&c.path, c.dur);
                             }
-                            if ui.button(if self.picked.as_ref().is_some_and(|v| v.contains(&c.path)) { "Montajdan çıkar" } else { "Montaj için seç" }).clicked() {
+                            if menu_item(ui, ic::FILM, if self.picked.as_ref().is_some_and(|v| v.contains(&c.path)) { "Montajdan çıkar" } else { "Montaj için seç" }, None, true) {
                                 self.toggle_pick(&c.path);
                             }
-                            if ui.button("Yeniden adlandır").clicked() {
+                            if menu_item(ui, ic::EDIT, "Yeniden adlandır", None, true) {
                                 self.dialog = Some(Dialog::Rename { path: c.path.clone(), name: c.name.clone() });
                             }
-                            if ui.button(if self.meta.fav(&c.path) { "Favorilerden çıkar" } else { "Favorilere ekle" }).clicked() {
+                            if menu_item(ui, ic::STAR, if self.meta.fav(&c.path) { "Favorilerden çıkar" } else { "Favorilere ekle" }, None, true) {
                                 self.meta.edit(&c.path, |m| m.fav = !m.fav);
                             }
-                            if ui.button("Klasörde göster").clicked() {
+                            if menu_item(ui, ic::FOLDER, "Klasörde göster", None, true) {
                                 reveal_in_explorer(&c.path);
                             }
-                            ui.separator();
-                            if ui.button(RichText::new("Sil").color(RED)).clicked() {
+                            menu_line(ui);
+                            if menu_item(ui, ic::DELETE, "Sil", Some(RED), true) {
                                 self.dialog = Some(Dialog::Delete(c.path.clone()));
                             }
                         });
@@ -299,7 +298,7 @@ impl App {
             });
         });
         if go {
-            self.dialog = Some(Dialog::Montage(Default::default()));
+            self.open_montage();
         } else if stop {
             self.picked = None;
         }

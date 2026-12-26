@@ -7,7 +7,7 @@ use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
@@ -85,6 +85,15 @@ fn big_enough(h: HWND) -> bool {
     unsafe { !IsIconic(h).as_bool() && GetClientRect(h, &mut r).is_ok() && r.right >= 640 && r.bottom >= 360 }
 }
 
+/// Windows'un "tam ekran oyun" bilgisi hangi pencere olduğunu söylemez; oyundan çıkarken öne gelen
+/// program oyun sanılmasın.
+fn covers_screen(h: HWND) -> bool {
+    let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() });
+    let ok = unsafe { GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mut m).as_bool() };
+    let m = m.rcMonitor;
+    ok && r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
 fn file_name(exe: &str) -> String {
     Path::new(exe).file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
@@ -144,6 +153,12 @@ fn windows_knows(exe: &str) -> bool {
     }
 }
 
+/// Pencere hâlâ aynı programın mı
+pub fn alive(t: &Target) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(t.hwnd as _), Some(&mut pid)) != 0 && pid == t.pid }
+}
+
 pub fn detect(cfg: &Config, h: HWND) -> Option<Target> {
     let win = inspect(h)?;
     if !big_enough(h) {
@@ -153,7 +168,7 @@ pub fn detect(cfg: &Config, h: HWND) -> Option<Target> {
     let stem = f.trim_end_matches(".exe");
     let mut yes = looks_like_game(cfg, &win.exe, &win.title);
     if !yes && !listed(&cfg.games_blocked, &win.exe) && !NOT_GAMES.contains(&stem) && !win.exe.to_lowercase().contains(r":\windows\") {
-        yes = windows_knows(&win.exe) || unsafe { SHQueryUserNotificationState() }.map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
+        yes = windows_knows(&win.exe) || covers_screen(h) && unsafe { SHQueryUserNotificationState() }.map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
     }
     yes.then(|| Target { hwnd: win.hwnd, monitor: unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) }.0 as isize, pid: win.pid, name: game_name(&win.exe, &win.title) })
 }

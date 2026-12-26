@@ -1,10 +1,10 @@
-//! Seçilen kliplerden müziğe uyan, efektli montaj: her klibin öne çıkan anı bir vuruşa oturur,
-//! o ana kadar görüntü hızlanır, anın kendisinde yavaşlar; kliplerin arasında hareketli geçişler olur.
+//! Seçilen kliplerin iyi anlarından montaj; müzik varsa sahneler vuruşlarına oturur. Klipler hep kendi hızında ve kendi sesiyle akar. Canlı önizleme ile yazılan dosya
+//! aynı plandan, aynı çizimden çıkar.
 use super::decode::{AudioReader, Frame, VideoReader};
 use super::export::{Aspect, Edit, Overlay};
 use super::image::Image;
-use super::mp4::{probe, video_load, Info, Kind, Muxer, TrackDesc};
-use super::rhythm::{add, compose, listen, moments, Beats, Noise, RATE};
+use super::mp4::{video_load, Info, Kind, Muxer, TrackDesc};
+use super::rhythm::{compose, listen, moments, Beats, RATE};
 use super::text;
 use crate::config::Codec;
 use crate::discord::Progress;
@@ -12,21 +12,22 @@ use crate::engine::aac::{Aac, FRAME, FRAME_100NS};
 use crate::engine::encoder::{EncoderCfg, VideoEncoder};
 use crate::engine::gpu::{bytes, compile, srv, Converter, Gpu};
 use crate::util::{log, Ctx, Res};
-use std::f32::consts::TAU;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use windows::core::s;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Style {
-    /// Hız oyunları, sarsıntı, hareketli geçişler
-    Lively,
-    /// Ağır çekim, sinema bantları, yumuşak geçişler
+    /// Sinema bantları, yumuşak geçişler
     Cinema,
-    /// Yalnızca vuruşlarda kesme
+    /// Efektsiz, düz kesmeler
     Plain,
 }
 
@@ -38,103 +39,134 @@ pub enum Music {
     File(PathBuf),
 }
 
-pub struct Montage {
-    /// Klipler ve varsa kırpma, ses, örtü düzenlemeleri
-    pub clips: Vec<(PathBuf, Edit)>,
+/// Bütün montaja uygulanan ayarlar
+#[derive(Clone, PartialEq, Debug)]
+pub struct Look {
     pub style: Style,
     pub music: Music,
     pub vertical: bool,
-    /// Saniye; 0 = klip sayısına göre
-    pub length: u32,
     /// Oyun sesinin düzeyi 0..1
     pub game: f32,
     /// Mikrofon ve sohbet de duyulsun
     pub voices: bool,
-    /// Geçiş ve vuruş sesleri
-    pub sfx: bool,
     pub title: String,
 }
 
-/// Bir klibin montajda ne kadar ve nasıl göründüğü
-struct Shot {
-    clip: usize,
-    /// Kaynakta kullanılabilecek aralık
-    seg: (f64, f64),
-    /// Vuruşa oturan an (kaynak)
-    at: f64,
-    /// Çıkıştaki başlangıç ve süre
-    start: f64,
-    len: f64,
-    /// Vurucu anın bu parçanın başına uzaklığı
-    hit: f64,
-    big: bool,
-    /// Önceki parçayla aynı klipten
-    same: bool,
-    /// Vurucu ana göre kaynak ilerlemesi, saniyede `STEPS` nokta
-    warp: Vec<f64>,
-    /// Kaynak yetmediğinde öncesinin ve sonrasının yavaşlatılması
-    fit: (f64, f64),
+/// Montajın bir sahnesi; sırası listedeki yeridir
+#[derive(Clone, PartialEq, Debug)]
+pub struct Scene {
+    pub clip: usize,
+    /// Klibin vuruşa oturan anı
+    pub at: f64,
+    /// Uzunluk; bir birim yaklaşık iki saniyedir (bkz. `unit`). 0: kırpılmış parçanın tamamı
+    pub size: u8,
 }
 
-const STEPS: f64 = 480.0;
+/// Montaja giren klip ve içinde bulunan anlar
+pub struct Part {
+    pub path: PathBuf,
+    /// Kırpma, ses ve örtü düzenlemeleri
+    pub edit: Edit,
+    pub info: Info,
+    /// En iyiden başlayarak; `true`: gerçekten hareketli
+    pub moments: Vec<(f64, bool)>,
+    /// Sesini ötekilerle aynı düzeye getiren çarpan
+    level: f32,
+}
+
+impl Part {
+    fn open(path: PathBuf, edit: Edit, info: Info, pr: &Progress) -> Res<Self> {
+        let segs: Vec<_> = edit.segments.iter().copied().filter(|s| s.1 - s.0 >= 0.4).collect();
+        let segs = if segs.is_empty() { edit.segments.clone() } else { segs };
+        let mut rd: Vec<_> = readers(&path, &edit, &info, false, true)?.into_iter().map(|r| r.0).collect();
+        let (moments, loud) = moments(&mut rd, &segs, &video_load(&path), &|| pr.check())?;
+        // Sessiz klip aşırı yükseltilmez
+        let level = if loud > 0.004 { (0.17 / loud).clamp(0.25, 4.0) } else { 1.0 };
+        Ok(Self { path, edit, info, moments, level })
+    }
+
+    /// Kullanıcının kırptığı klip montaja olduğu gibi girer
+    pub fn trimmed(&self) -> bool {
+        self.edit.duration() < self.info.duration - 0.25
+    }
+
+    /// Kırpılmış klibin parçaları, her biri bir sahne
+    fn whole(&self, clip: usize) -> impl Iterator<Item = Scene> + '_ {
+        self.edit.segments.iter().filter(|s| s.1 - s.0 > 0.1).map(move |s| {
+            let best = self.moments.iter().find(|m| m.0 > s.0 && m.0 < s.1).map_or((s.0 + s.1) / 2.0, |m| m.0);
+            Scene { clip, at: best, size: 0 }
+        })
+    }
+
+    /// Anın içinde kaldığı korunan parça
+    fn seg(&self, at: f64) -> (f64, f64) {
+        let far = |s: &(f64, f64)| (s.0 - at).max(at - s.1).max(0.0);
+        self.edit.segments.iter().copied().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap()
+    }
+}
+
+/// Klipleri aynı anda birkaç koldan inceler.
+pub fn analyse(list: Vec<(PathBuf, Edit, Info)>, pr: &Progress) -> Res<Vec<Part>> {
+    let n = list.len();
+    if n == 0 {
+        return Err("Montaj için klip seçilmedi".into());
+    }
+    let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let out: Mutex<Vec<Option<Res<Part>>>> = Mutex::new((0..n).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..n.min(4) {
+            s.spawn(|| {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((p, e, i)) = list.get(k) else { break };
+                    let r = Part::open(p.clone(), e.clone(), i.clone(), pr).map_err(|e| format!("{}: {e}", p.file_stem().unwrap_or_default().to_string_lossy()));
+                    out.lock().unwrap()[k] = Some(r);
+                    pr.set((done.fetch_add(1, Ordering::Relaxed) + 1) as f64 / n as f64);
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap().into_iter().map(|p| p.unwrap()).collect()
+}
+
+/// Müziğin vuruşları
+pub fn hear(p: &Path, pr: &Progress) -> Res<Beats> {
+    let mut r = AudioReader::open_any(p).map_err(|_| "Bu müzik dosyası açılamadı; başka bir dosya dene")?;
+    listen(&mut r, &|| pr.check())
+}
 
 fn smooth(x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Çıkıştaki `t` anında oynatma hızı
-fn speed(style: Style, t: f64, hit: f64, len: f64, first: bool) -> f64 {
-    let mix = |a: f64, b: f64, k: f64| a + (b - a) * smooth(k);
-    let after = len - hit;
-    match style {
-        Style::Plain => 1.0,
-        Style::Lively if t < hit => mix(if first { 1.15 } else { 2.1 }, 1.0, t / (hit - 0.1).max(0.05)),
-        Style::Lively => {
-            let hold = (after * 0.5).min(0.95);
-            let x = t - hit;
-            if x < hold { mix(1.0, 0.38, x / 0.07) } else { mix(0.38, 1.9, (x - hold) / (after - hold).max(0.05)) }
-        }
-        Style::Cinema if t < hit => mix(1.1, 0.75, t / hit.max(0.05)),
-        Style::Cinema => {
-            let x = t - hit;
-            if x < after * 0.6 { mix(0.75, 0.45, x / 0.25) } else { mix(0.45, 1.0, (x - after * 0.6) / (after * 0.4).max(0.05)) }
-        }
-    }
+/// Sahnenin çıkıştaki ve klipteki yeri
+#[derive(Clone, Debug)]
+pub struct Shot {
+    pub clip: usize,
+    seg: (f64, f64),
+    /// Klipte başladığı an
+    pub from: f64,
+    pub start: f64,
+    pub len: f64,
+    /// Vurucu anın sahnenin başına uzaklığı
+    pub hit: f64,
+    big: bool,
 }
 
 impl Shot {
-    /// Çıkıştaki `t` (parçanın başından) anında görünen kaynak anı
+    /// Sahnenin `t` anında görünen kaynak anı
     fn source(&self, t: f64) -> f64 {
-        let x = (t * STEPS).clamp(0.0, (self.warp.len() - 1) as f64);
-        let i = (x as usize).min(self.warp.len() - 2);
-        let w = self.warp[i] + (self.warp[i + 1] - self.warp[i]) * (x - i as f64);
-        (self.at + w * if w < 0.0 { self.fit.0 } else { self.fit.1 }).clamp(self.seg.0, self.seg.1)
-    }
-
-    fn shape(&mut self, style: Style, first: bool) {
-        let n = (self.len * STEPS).ceil() as usize + 1;
-        let mut s = 0.0;
-        self.warp = (0..=n).map(|i| {
-            let w = s;
-            s += speed(style, i as f64 / STEPS, self.hit, self.len, first) / STEPS;
-            w
-        }).collect();
-        let zero = self.warp[((self.hit * STEPS) as usize).min(n)];
-        self.warp.iter_mut().for_each(|w| *w -= zero);
-        let (before, after) = (-self.warp[0], self.warp[n]);
-        let room = self.seg.1 - self.seg.0;
-        // Kısa parçada an, öncesine ve sonrasına orantılı yer kalacak biçimde kayar
-        let k = (room / (before + after)).min(1.0);
-        self.at = self.at.clamp(self.seg.0 + before * k * 0.999, (self.seg.1 - after * k * 0.999).max(self.seg.0 + before * k * 0.999));
-        self.fit = (k, k);
+        (self.from + t).min(self.seg.1)
     }
 }
 
-/// Bir parçanın yaklaşık kaç vuruş süreceği (2, 4 ya da 8)
+/// Bir sahne biriminin kaç vuruş olduğu (2, 4 ya da 8)
 fn unit(style: Style, period: f64) -> usize {
     let want: f64 = match style {
-        Style::Lively => 1.75,
         Style::Cinema => 2.4,
         Style::Plain => 2.2,
     };
@@ -142,32 +174,60 @@ fn unit(style: Style, period: f64) -> usize {
     [2, 4, 8].into_iter().min_by(|&a, &b| far(a).total_cmp(&far(b))).unwrap()
 }
 
+fn period(music: &Music, heard: Option<&Beats>) -> f64 {
+    match (music, heard) {
+        (Music::File(_), Some(b)) => b.period(),
+        (Music::Fast, _) => 60.0 / 140.0,
+        (Music::Calm, _) => 60.0 / 90.0,
+        _ => 0.5,
+    }
+}
+
 /// Klip başına alınacak anlar; her klip en az bir kez görünür, kalan süre sıradaki en iyi anlara gider.
-fn share_out(found: &[usize], u: usize, budget: usize) -> Vec<(usize, bool)> {
+fn share_out(found: &[usize], budget: usize) -> Vec<(usize, bool)> {
     let n = found.len();
-    // İlk parça girişle birlikte 3 birim
-    let mut left = budget as i64 - u as i64;
-    let mut big = 0;
-    for _ in 0..n {
-        left -= u as i64;
-    }
-    while big < n && left >= u as i64 {
-        big += 1;
-        left -= u as i64;
-    }
+    let mut left = budget.saturating_sub(n);
+    let big = left.min(n);
+    left -= big;
     let mut extra = vec![0usize; n];
     let mut any = true;
-    while any && left >= u as i64 {
+    while any && left > 0 {
         any = false;
         for i in 0..n {
-            if left >= u as i64 && extra[i] + 1 < found[i] {
+            if left > 0 && extra[i] + 1 < found[i] {
                 extra[i] += 1;
-                left -= u as i64;
+                left -= 1;
                 any = true;
             }
         }
     }
     (0..n).map(|i| (extra[i] + 1, i < big || i == 0)).collect()
+}
+
+/// Programın önerdiği sahneler. `length`: saniye, 0 = klip sayısına göre
+pub fn suggest(parts: &[Part], look: &Look, heard: Option<&Beats>, length: u32) -> Vec<Scene> {
+    let p = period(&look.music, heard);
+    let want = if length > 0 { length as f64 } else { (parts.len() as f64 * 6.0).clamp(12.0, 90.0) };
+    // Kırpılmış klipler tam uzunluğuyla girer; kalan süre ötekilerin iyi anlarına bölünür
+    let whole: f64 = parts.iter().filter(|c| c.trimmed()).map(|c| c.edit.duration()).sum();
+    let budget = ((want - whole).max(0.0) / p / unit(look.style, p) as f64).round().max(2.0) as usize;
+    let free: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].trimmed()).collect();
+    // Süre belli değilse durgun anlarla uzatılmaz
+    let found: Vec<_> = free.iter().map(|&i| parts[i].moments.iter().filter(|m| m.1 || length > 0).count().max(1)).collect();
+    let mut share = share_out(&found, budget).into_iter();
+    let mut out = vec![];
+    for (clip, c) in parts.iter().enumerate() {
+        if c.trimmed() {
+            out.extend(c.whole(clip));
+            continue;
+        }
+        let (count, big) = share.next().unwrap();
+        let m = &c.moments;
+        let mut pick: Vec<f64> = m.iter().take(count).map(|m| m.0).collect();
+        pick.sort_by(f64::total_cmp);
+        out.extend(pick.into_iter().map(|at| Scene { clip, at, size: 1 + (big && at == m[0].0) as u8 }));
+    }
+    out
 }
 
 /// Çıkışın vuruşları ve müziğin hangi bölümünün nerede çaldığı: (kaynak, çıkış)
@@ -214,195 +274,164 @@ fn limit(x: f32) -> f32 {
     if a <= 0.65 { x } else { x.signum() * (0.65 + 0.24 * ((a - 0.65) / 0.24).tanh()) }
 }
 
-fn whoosh(out: &mut [f32], cut: f64, g: f32, n: &mut Noise) {
-    let (mut a, mut b) = (0f32, 0f32);
-    add(out, cut - 0.22, 0.5, 0.0, |x| {
-        let k = x - 0.22;
-        // Kesmeye doğru yükselip hızla sönen, tizleşen hışırtı
-        let e = if k < 0.0 { ((k + 0.22) / 0.22).powi(3) } else { (-k / 0.07).exp() };
-        let f = 0.05 + 0.30 * e;
-        a += (n.next() - a) * f;
-        b += (a - b) * f * 0.35;
-        (a - b) * e * g
-    });
-}
-fn boom(out: &mut [f32], t: f64, g: f32, n: &mut Noise) {
-    let (mut ph, mut lo) = (0f32, 0f32);
-    add(out, t, 0.9, 0.0, |x| {
-        ph += (34.0 + 95.0 * (-x / 0.05).exp()) / RATE as f32;
-        lo += (n.next() - lo) * 0.12;
-        ((ph * TAU).sin() * (-x / 0.22).exp() + lo * (-x / 0.05).exp() * 0.9) * g
-    });
+/// Sahnelerin zaman çizelgesi
+#[derive(Default)]
+pub struct Plan {
+    pub shots: Vec<Shot>,
+    pub total: f64,
+    parts: Vec<(f64, f64)>,
+    period: f64,
+    lead: usize,
 }
 
-struct Plan {
-    shots: Vec<Shot>,
-    /// Her klibin sesini aynı düzeye getiren çarpan
-    level: Vec<f32>,
-    beats: Vec<f64>,
-    total: f64,
-    pcm: Vec<f32>,
+impl Plan {
+    pub fn new(parts: &[Part], look: &Look, heard: Option<&Beats>, scenes: &[Scene]) -> Self {
+        let p = period(&look.music, heard);
+        let u = unit(look.style, p);
+        let segs: Vec<_> = scenes.iter().map(|s| parts[s.clip].seg(s.at)).collect();
+        let whole = |s: &Scene, g: (f64, f64)| (s.at - g.0, g.1 - g.0);
+        // Müziğin en yüksek yeri ilk sahnenin vurucu anına denk gelir
+        let lead = scenes.first().map_or(0, |s| match s.size {
+            0 => (whole(s, segs[0]).0 / p).round().min(32.0) as usize,
+            1 => u / 2,
+            _ => u,
+        });
+        let count: usize = scenes.iter().zip(&segs).map(|(s, g)| if s.size == 0 { ((g.1 - g.0) / p) as usize + 3 } else { s.size as usize * u + 2 }).sum();
+        let sc = match heard.filter(|b| matches!(look.music, Music::File(_)) && b.times.len() > lead + 2) {
+            Some(b) => score(b, lead, count),
+            _ => Score { beats: (0..=count).map(|i| i as f64 * p).collect(), parts: vec![(0.0, 0.0)] },
+        };
+        let mut start = 0.0;
+        let shots: Vec<_> = scenes.iter().zip(segs).enumerate().map(|(i, (s, seg))| {
+            let (hit, len) = if s.size == 0 {
+                whole(s, seg)
+            } else {
+                // Sahne bir vuruşta biter; öncesindeki kırpılmış klip vuruştan kaymış olabilir
+                let at = |k: usize| sc.beats[k.min(count)];
+                let mut k = sc.beats.partition_point(|b| *b < start - 1e-6);
+                if at(k) - start > p * 0.5 {
+                    k -= 1;
+                }
+                let n = s.size as usize * u;
+                let room = seg.1 - seg.0 + 0.02 * p;
+                // Klipte yeterli görüntü yoksa sahne kısalır; görüntü asla yavaşlatılmaz
+                let end = (k + 1..=k + n).rev().map(at).find(|e| e - start <= room && *e > start + 0.2);
+                let len = end.map_or(seg.1 - seg.0, |e| e - start);
+                let hit = at(k + if s.size > 1 { u } else { u / 2 }) - start;
+                (if hit < len { hit.max(0.0) } else { len / 2.0 }, len)
+            };
+            let from = (s.at - hit).min(seg.1 - len).max(seg.0);
+            let q = Shot { clip: s.clip, seg, from, start, len, hit, big: s.size != 1 || i == 0 };
+            start += len;
+            q
+        }).collect();
+        let mut music = sc.parts;
+        music.retain(|m| m.1 < start);
+        Self { shots, total: start, parts: music, period: p, lead }
+    }
+
+    /// `t` anındaki sahne; `half`: yarım kare
+    pub fn index(&self, t: f64, half: f64) -> usize {
+        self.shots.partition_point(|s| s.start <= t + half).saturating_sub(1)
+    }
 }
 
-fn arrange(m: &Montage, edits: &[(PathBuf, Edit, Info)], pr: &Progress) -> Res<Plan> {
-    let check = || pr.check();
-    let heard = match &m.music {
-        Music::File(p) => {
-            let mut r = AudioReader::open_any(p).map_err(|_| "Bu müzik dosyası açılamadı; başka bir dosya dene")?;
-            Some(listen(&mut r, &check)?)
-        }
-        _ => None,
-    };
-    let period = match (&heard, &m.music) {
-        (Some(b), _) => b.period(),
-        (_, Music::Fast) => 60.0 / 140.0,
-        (_, Music::Calm) => 60.0 / 90.0,
-        _ => 0.5,
-    };
-    let u = unit(m.style, period);
-    let want = if m.length > 0 { m.length as f64 } else { (edits.len() as f64 * 6.0).clamp(15.0, 90.0) };
-    let budget = ((want / period / u as f64).round() as usize * u).max(u * 3);
-    pr.set(0.05);
+/// Sahnelerin çözülmüş sesleri. Bir sahne değişince yalnızca onunki yeniden okunur.
+#[derive(Default)]
+pub struct Sounds(HashMap<(usize, i64, usize, bool), Vec<f32>>);
 
-    let mut found = vec![];
-    let mut level = vec![];
-    for (i, (p, e, info)) in edits.iter().enumerate() {
-        let segs: Vec<_> = e.segments.iter().copied().filter(|s| s.1 - s.0 >= 0.4).collect();
-        let segs = if segs.is_empty() { e.segments.clone() } else { segs };
-        let mut rd: Vec<_> = readers(p, e, info, false, true)?.into_iter().map(|r| r.0).collect();
-        let (list, loud) = moments(&mut rd, &segs, &video_load(p), m.length == 0, &check)?;
-        // Sessiz klip aşırı yükseltilmez
-        level.push(if loud > 0.004 { (0.17 / loud).clamp(0.25, 4.0) } else { 1.0 });
-        found.push(list.into_iter().map(|(k, t)| (segs[k], t)).collect::<Vec<_>>());
-        pr.set(0.05 + 0.13 * (i + 1) as f64 / edits.len() as f64);
-    }
-
-    let plan = share_out(&found.iter().map(Vec::len).collect::<Vec<_>>(), u, budget);
-    let mut shots: Vec<(Shot, usize, usize)> = vec![];
-    for (clip, (count, big)) in plan.into_iter().enumerate() {
-        let best = found[clip][0].1;
-        let mut pick = found[clip][..count].to_vec();
-        pick.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (k, (seg, at)) in pick.into_iter().enumerate() {
-            let first = shots.is_empty();
-            let big = big && at == best;
-            let (hit, len) = if first { (u * 2, u * 3) } else if big { (u, u * 2) } else { (u / 2, u) };
-            shots.push((Shot { clip, seg, at, start: 0.0, len: 0.0, hit: 0.0, big: big || first, same: k > 0, warp: vec![], fit: (1.0, 1.0) }, hit, len));
-        }
-    }
-    let count: usize = shots.iter().map(|s| s.2).sum();
-    let lead = u * 2;
-    let sc = match &heard {
-        Some(b) if b.times.len() > lead + 2 => score(b, lead, count),
-        _ => Score { beats: (0..=count).map(|i| i as f64 * period).collect(), parts: vec![(0.0, 0.0)] },
-    };
-    let mut at = 0;
-    for (s, hit, len) in &mut shots {
-        s.start = sc.beats[at];
-        s.hit = sc.beats[at + *hit] - s.start;
-        s.len = sc.beats[at + *len] - s.start;
-        at += *len;
-    }
-    let mut shots: Vec<Shot> = shots.into_iter().map(|s| s.0).collect();
-    for (i, s) in shots.iter_mut().enumerate() {
-        s.shape(m.style, i == 0);
-    }
-    let total = sc.beats[count];
-
-    // Müzik
+/// Montajın bütün sesi
+pub fn sound(parts: &[Part], look: &Look, heard: Option<&Beats>, plan: &Plan, keep: &mut Sounds, check: &dyn Fn() -> Res<()>) -> Res<Vec<f32>> {
+    let total = plan.total;
     let size = (total * RATE).ceil() as usize * 2;
-    let mut pcm = match (&m.music, &heard) {
+    let mut pcm = match (&look.music, heard) {
         (Music::File(p), Some(b)) => {
             let mut out = vec![0f32; size];
             let gain = (0.17 / b.loud.max(0.01)).clamp(0.2, 4.0);
             let mut r = AudioReader::open_any(p)?;
-            for (k, &(src, from)) in sc.parts.iter().enumerate() {
-                let to = sc.parts.get(k + 1).map_or(total, |n| n.1);
+            for (k, &(src, from)) in plan.parts.iter().enumerate() {
+                let to = plan.parts.get(k + 1).map_or(total, |n| n.1);
                 let (a, z) = ((from * RATE) as usize * 2, ((to * RATE) as usize * 2).min(size));
                 r.seek(src)?;
                 for (j, c) in out[a..z].chunks_mut(96000).enumerate() {
-                    pr.check()?;
+                    check()?;
                     r.mix((src * RATE) as i64 + j as i64 * 48000, c, gain)?;
                 }
-                let n = (z - a) / 2;
-                for i in 0..n.min(480) {
-                    let g = i as f32 / 480.0;
-                    for q in [a + i * 2, z - 2 - i * 2] {
-                        out[q] *= g;
-                        out[q + 1] *= g;
-                    }
-                }
+                soften(&mut out[a..z], 480);
             }
             out
         }
-        (Music::Fast, _) => compose(true, total + 0.001, period, lead),
-        (Music::Calm, _) => compose(false, total + 0.001, period, lead),
-        _ => vec![0f32; size],
+        (Music::Fast, _) => compose(true, total + 0.001, plan.period, plan.lead),
+        (Music::Calm, _) => compose(false, total + 0.001, plan.period, plan.lead),
+        _ => vec![],
     };
     pcm.resize(size, 0.0);
-    let music = m.music != Music::None;
-    // Vurucu anda müzik kısa süre geri çekilir, oyun sesi öne çıkar
-    if music && m.game > 0.0 {
-        for s in &shots {
+    let music = look.music != Music::None;
+    // Vurucu anda müzik biraz geri çekilir, oyun sesi öne çıkar
+    if music && look.game > 0.0 {
+        for s in &plan.shots {
             let from = ((s.start + s.hit) * RATE) as usize;
             for i in 0..(0.9 * RATE) as usize {
                 let Some(f) = pcm.get_mut((from + i) * 2..(from + i) * 2 + 2) else { break };
                 let x = i as f32 / RATE as f32;
-                let g = 1.0 - 0.45 * m.game * (x / 0.01).min(1.0) * (-x / 0.2).exp();
+                let g = 1.0 - 0.3 * look.game * (x / 0.02).min(1.0) * (-x / 0.25).exp();
                 f[0] *= g;
                 f[1] *= g;
             }
         }
     }
-    for (i, s) in shots.iter().enumerate() {
-        pr.check()?;
-        let (p, e, info) = &edits[s.clip];
-        let mut rd = readers(p, e, info, m.voices, false)?;
-        if m.game > 0.0 && !rd.is_empty() {
-            let (a, z) = (s.source(0.0), s.source(s.len));
-            let first = (a * RATE) as i64;
-            let mut src = vec![0f32; ((z - a) * RATE) as usize * 2 + 8];
-            for (r, g) in &mut rd {
-                r.seek(a)?;
-                for (j, c) in src.chunks_mut(96000).enumerate() {
-                    r.mix(first + j as i64 * 48000, c, *g)?;
+    let mut used = HashMap::new();
+    for s in &plan.shots {
+        check()?;
+        let c = &parts[s.clip];
+        let (first, n) = ((s.from * RATE).round() as i64, (s.len * RATE) as usize);
+        if look.game > 0.0 {
+            let key = (s.clip, first, n, look.voices);
+            let src = match keep.0.remove(&key).or_else(|| used.remove(&key)) {
+                Some(v) => v,
+                None => {
+                    let mut v = vec![0f32; n * 2];
+                    for (mut r, g) in readers(&c.path, &c.edit, &c.info, look.voices, false)? {
+                        r.seek(s.from)?;
+                        for (j, x) in v.chunks_mut(96000).enumerate() {
+                            r.mix(first + j as i64 * 48000, x, g)?;
+                        }
+                    }
+                    // Kesip atılan bölümün sesi duyulmaz
+                    let end = ((s.seg.1 - s.from) * RATE).max(0.0) as usize * 2;
+                    v.truncate(end);
+                    soften(&mut v, 720);
+                    v
                 }
+            };
+            // Müzik varken oyun onun altında kalır
+            let gain = c.level * look.game * if music { 0.7 } else { 1.0 };
+            let at = (s.start * RATE).round() as usize * 2;
+            for (o, x) in pcm.iter_mut().skip(at).zip(&src) {
+                *o += x * gain;
             }
-            let gain = level[s.clip] * m.game * if music { 1.15 } else { 1.0 };
-            add_warped(&mut pcm, &src, s, first, gain);
-        }
-        if m.sfx && m.style != Style::Plain {
-            let mut n = Noise(0x9E37_79B9 ^ (i as u32 + 1) * 7919);
-            let k = if m.style == Style::Lively { 1.0 } else { 0.5 };
-            if i > 0 {
-                whoosh(&mut pcm, s.start, k * if s.same { 0.35 } else { 0.75 }, &mut n);
-            }
-            if s.big {
-                boom(&mut pcm, s.start + s.hit, 0.42 * k, &mut n);
-            }
+            used.insert(key, src);
         }
     }
+    keep.0 = used;
     let end = pcm.len() / 2;
     for (i, f) in pcm.chunks_exact_mut(2).enumerate() {
         let g = ((end - i) as f32 / (RATE as f32 * 0.9)).min(1.0);
         f[0] = limit(f[0]) * g;
         f[1] = limit(f[1]) * g;
     }
-    Ok(Plan { shots, level, beats: sc.beats, total, pcm })
+    Ok(pcm)
 }
 
-/// Oyun sesini görüntüyle aynı hız eğrisinden geçirip ekler; ağır çekimde ses de kalınlaşır.
-fn add_warped(out: &mut [f32], src: &[f32], s: &Shot, first: i64, gain: f32) {
-    let from = (s.start * RATE).round() as usize;
-    let n = (s.len * RATE) as usize;
-    for i in 0..n {
-        let x = s.source(i as f64 / RATE) * RATE - first as f64;
-        let k = x.max(0.0) as usize;
-        let f = (x - k as f64) as f32;
-        let (Some(a), Some(o)) = (src.get(k * 2..k * 2 + 4), out.get_mut((from + i) * 2..(from + i) * 2 + 2)) else { continue };
-        let g = gain * (i.min(n - i) as f32 / 480.0).min(1.0);
-        o[0] += (a[0] + (a[2] - a[0]) * f) * g;
-        o[1] += (a[1] + (a[3] - a[1]) * f) * g;
+/// Kesilen yerde çıtırtı olmasın: baştan ve sondan `n` kare açılıp kapanır
+fn soften(v: &mut [f32], n: usize) {
+    let all = v.len() / 2;
+    for i in 0..n.min(all / 2) {
+        let g = i as f32 / n as f32;
+        for q in [i * 2, (all - 1 - i) * 2] {
+            v[q] *= g;
+            v[q + 1] *= g;
+        }
     }
 }
 
@@ -410,62 +439,27 @@ fn add_warped(out: &mut [f32], src: &[f32], s: &Shot, first: i64, gain: f32) {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct Fx {
-    off: [f32; 2],
-    /// Yöne bağlı bulanıklık
-    dir: [f32; 2],
     zoom: f32,
-    rot: f32,
-    radial: f32,
-    split: f32,
-    /// İki kaynak karenin karışımı
-    mix: f32,
     flash: f32,
     fade: f32,
     contrast: f32,
     sat: f32,
     vignette: f32,
     bars: f32,
-    aspect: f32,
-    title: [f32; 4],
     title_a: f32,
-    pad: [f32; 3],
+    title: [f32; 4],
 }
 
 const HLSL: &str = r#"
-cbuffer C : register(b0) {
-  float2 off; float2 dir; float zoom, rot, radial, split; float mixk, flash, fade, contrast; float sat, vignette, bars, aspect; float4 title; float title_a; float3 pad;
-};
-Texture2D a : register(t0); Texture2D b : register(t1); Texture2D c : register(t2); SamplerState s : register(s0);
+cbuffer C : register(b0) { float zoom, flash, fade, contrast; float sat, vignette, bars, title_a; float4 title; };
+Texture2D a : register(t0); Texture2D c : register(t1); SamplerState s : register(s0);
 struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 V vs(uint i : SV_VertexID) { V o; o.uv = float2((i << 1) & 2, i & 2); o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }
-float2 mirror(float2 u) { return 1 - abs(frac(u * 0.5) * 2 - 1); }
-float3 pick(float2 u) {
-  u = mirror(u);
-  float3 x = a.SampleLevel(s, u, 0).rgb;
-  [branch] if (mixk > 0) x = lerp(x, b.SampleLevel(s, u, 0).rgb, mixk);
-  return x;
-}
-float3 view(float2 u) {
-  [branch] if (radial > 0.001 || dot(dir, dir) > 1e-7) {
-    float3 t = 0;
-    float j = frac(sin(dot(u, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    for (int i = 0; i < 20; i++) { float k = (i + 0.5 + j) / 20 - 0.5; t += pick(u + dir * k + (u - 0.5) * radial * k); }
-    return t / 20;
-  }
-  return pick(u);
-}
 float4 ps(V i) : SV_TARGET {
-  float2 p = i.uv - 0.5;
-  p.x *= aspect;
-  float sn, cs; sincos(rot, sn, cs);
-  p = float2(p.x * cs - p.y * sn, p.x * sn + p.y * cs) / zoom;
-  p.x /= aspect;
-  float2 u = p + 0.5 + off;
-  float3 x = view(u);
-  [branch] if (split > 0.0002) { x.r = view(u + float2(split, 0) + p * split).r; x.b = view(u - float2(split, 0) - p * split).b; }
+  float2 q = i.uv - 0.5;
+  float3 x = a.SampleLevel(s, q / zoom + 0.5, 0).rgb;
   x = lerp(dot(x, float3(0.2126, 0.7152, 0.0722)).xxx, x, sat);
   x = (x - 0.5) * contrast + 0.5;
-  float2 q = i.uv - 0.5;
   x *= 1 - vignette * smoothstep(0.15, 0.62, dot(q, q));
   x = saturate(x); x += (1 - x) * flash;
   if (abs(q.y) > 0.5 - bars) x = 0;
@@ -478,78 +472,22 @@ float4 ps(V i) : SV_TARGET {
 }
 "#;
 
-/// `i`. parçanın başından `t` saniye sonraki görünüm
-fn look(m: Style, shots: &[Shot], beats: &[f64], i: usize, t: f64, aspect: f32) -> Fx {
+/// `i`. sahnenin başından `t` saniye sonraki görünüm
+fn fx(m: Style, shots: &[Shot], i: usize, t: f64, aspect: f32) -> Fx {
     let s = &shots[i];
     let (first, last) = (i == 0, i + 1 == shots.len());
-    let mut f = Fx { off: [0.0; 2], dir: [0.0; 2], zoom: 1.0, rot: 0.0, radial: 0.0, split: 0.0, mix: 0.0, flash: 0.0, fade: 1.0, contrast: 1.0, sat: 1.0, vignette: 0.0, bars: 0.0, aspect, title: [0.0; 4], title_a: 0.0, pad: [0.0; 3] };
-    let x = (t - s.hit) as f32;
-    let ex = |tau: f32| if x >= 0.0 { (-x / tau).exp() } else { 0.0 };
-    let force = if s.big { 1.0 } else { 0.6 };
-    match m {
-        Style::Lively => {
-            (f.contrast, f.sat, f.vignette) = (1.07, 1.16, 0.35);
-            // Vurucu ana yaklaşırken içeri süzülür, anda sıçrar
-            f.zoom += 0.05 * smooth(t / s.hit) as f32 * force + (0.17 * ex(0.22) + if x > 0.0 { 0.05 } else { 0.0 }) * force;
-            f.split = 0.011 * ex(0.13) * force;
-            f.flash = 0.34 * ex(0.07) * force;
-            f.radial = 0.16 * ex(0.09) * force;
-            let k = 0.016 * ex(0.17) * force;
-            f.off = [k * (x * 83.0).sin(), k * (x * 97.0 + 1.3).cos()];
-            f.rot = 0.018 * ex(0.2) * (x * 61.0).sin() * force;
-            let now = s.start + t;
-            let b = beats.partition_point(|b| *b <= now + 1e-6);
-            if b > 0 && x < 0.0 && !first {
-                f.zoom += 0.022 * (-(now - beats[b - 1]) as f32 / 0.09).exp();
-            }
+    let mut f = Fx { zoom: 1.0, flash: 0.0, fade: 1.0, contrast: 1.0, sat: 1.0, vignette: 0.0, bars: 0.0, title_a: 0.0, title: [0.0; 4] };
+    if m == Style::Cinema {
+        (f.contrast, f.sat, f.vignette) = (1.1, 0.92, 0.5);
+        f.bars = if aspect > 1.0 { ((1.0 - aspect / 2.39) / 2.0).max(0.0) } else { 0.0 };
+        f.zoom += 0.10 * (t / s.len) as f32;
+        let x = (t - s.hit) as f32;
+        if x >= 0.0 {
+            f.flash = if s.big { 0.10 } else { 0.06 } * (-x / 0.18).exp();
         }
-        Style::Cinema => {
-            (f.contrast, f.sat, f.vignette) = (1.1, 0.92, 0.5);
-            f.bars = if aspect > 1.0 { ((1.0 - aspect / 2.39) / 2.0).max(0.0) } else { 0.0 };
-            f.zoom += 0.10 * (t / s.len) as f32;
-            f.flash = 0.10 * ex(0.18) * force;
-        }
-        Style::Plain => {}
-    }
-    // Geçişler: çıkan parça hızlanarak gider, gelen parça yavaşlayarak oturur
-    let kind = |k: usize, same: bool| if same { 1 } else { [0, 1, 2, 3, 4, 5][k * 5 % 6] };
-    let out = if last { 0.0 } else { (1.0 - (s.len - t) / 0.15).clamp(0.0, 1.0) as f32 };
-    let inn = if first { 0.0 } else { (1.0 - t / 0.24).clamp(0.0, 1.0) as f32 };
-    match m {
-        Style::Lively => {
-            for (q, k, way) in [(out * out, kind(i + 1, shots.get(i + 1).is_some_and(|n| n.same)), 1.0f32), (inn * inn, kind(i, s.same), -1.0)] {
-                if q <= 0.0 {
-                    continue;
-                }
-                match k {
-                    0 | 2 => {
-                        let d = if k == 0 { 1.0 } else { -1.0 };
-                        f.off[0] += way * d * 0.55 * q;
-                        f.dir[0] += 0.34 * q;
-                    }
-                    4 => {
-                        f.off[1] += way * 0.55 * q;
-                        f.dir[1] += 0.34 * q;
-                    }
-                    3 => {
-                        f.rot += way * 0.75 * q;
-                        f.zoom *= 1.0 + 0.45 * q;
-                        f.radial += 0.35 * q;
-                    }
-                    5 => {
-                        f.split += 0.05 * q;
-                        f.off[0] += 0.05 * q * ((t * 47.0).floor() as f32 * 2.4).sin();
-                        f.flash += 0.30 * q;
-                    }
-                    _ => {
-                        f.zoom *= if way > 0.0 { 1.0 + 0.9 * q } else { 1.0 / (1.0 + 0.55 * q) };
-                        f.radial += 0.55 * q;
-                    }
-                }
-            }
-        }
-        Style::Cinema => f.fade *= 1.0 - smooth(((1.0 - (s.len - t) / 0.2).clamp(0.0, 1.0) * if last { 0.0 } else { 1.0 }).max((1.0 - t / 0.2).clamp(0.0, 1.0) * if first { 0.0 } else { 1.0 })) as f32,
-        Style::Plain => {}
+        // Sahneler arasında kısa bir kararma
+        let edge = |left: f64, on: bool| if on { smooth(left / 0.2) as f32 } else { 1.0 };
+        f.fade = edge(t, !first).min(edge(s.len - t, !last));
     }
     if first {
         f.fade *= smooth(t / 0.45) as f32;
@@ -567,8 +505,8 @@ struct Stage {
     cb: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
-    /// Kaynağın art arda iki karesi
-    tex: [(ID3D11Texture2D, ID3D11ShaderResourceView, f64); 2],
+    /// Kaynağın gösterilen karesi
+    tex: (ID3D11Texture2D, ID3D11ShaderResourceView),
     title: Option<(ID3D11ShaderResourceView, f32, f32)>,
     out: ID3D11Texture2D,
     rtv: ID3D11RenderTargetView,
@@ -576,7 +514,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(gpu: &Gpu, size: (u32, u32), title: &str) -> Res<Self> {
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Res<Self> {
         unsafe {
             let d = &gpu.dev;
             let (vb, pb) = (compile(HLSL, s!("vs"), s!("vs_4_0"))?, compile(HLSL, s!("ps"), s!("ps_4_0"))?);
@@ -591,26 +529,21 @@ impl Stage {
             .ctx("sampler")?;
             d.CreateRasterizerState(&D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: true.into(), ..Default::default() }, Some(&mut raster)).ctx("raster")?;
             let make = || gpu.texture(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-            let slot = || -> Res<_> {
-                let t = make()?;
-                let v = srv(gpu, &t)?;
-                Ok((t, v, f64::NAN))
-            };
-            let tex = [slot()?, slot()?];
+            let tex = make()?;
+            let tex = (tex.clone(), srv(gpu, &tex)?);
             let out = make()?;
             d.CreateRenderTargetView(&out, None, Some(&mut rtv)).ctx("yüzey")?;
-            let title = if title.trim().is_empty() { None } else { Some(Self::title(gpu, size, title.trim())?) };
-            Ok(Self { gpu: gpu.clone(), vs: vs.unwrap(), ps: ps.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), raster: raster.unwrap(), tex, title, out, rtv: rtv.unwrap(), size })
+            Ok(Self { gpu: gpu.clone(), vs: vs.unwrap(), ps: ps.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), raster: raster.unwrap(), tex, title: None, out, rtv: rtv.unwrap(), size })
         }
     }
 
     fn title(gpu: &Gpu, size: (u32, u32), t: &str) -> Res<(ID3D11ShaderResourceView, f32, f32)> {
         let short = size.0.min(size.1) as f32;
-        let make = |px: f32| -> Res<Image> { text::raster(t, "Impact", px, [255, 255, 255], true, false) };
-        let mut i = make(short * 0.17)?;
+        let make = |px: f32| -> Res<Image> { text::raster(t, "Segoe UI Semibold", px, [255, 255, 255], true, false) };
+        let mut i = make(short * 0.12)?;
         let room = size.0 as f32 * 0.84;
         if i.w as f32 > room {
-            i = make(short * 0.17 * room / i.w as f32)?;
+            i = make(short * 0.12 * room / i.w as f32)?;
         }
         let desc = D3D11_TEXTURE2D_DESC { Width: i.w, Height: i.h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
         let init = D3D11_SUBRESOURCE_DATA { pSysMem: i.bgra.as_ptr() as _, SysMemPitch: i.w * 4, SysMemSlicePitch: 0 };
@@ -619,7 +552,7 @@ impl Stage {
         Ok((srv(gpu, &x.unwrap())?, i.w as f32 / size.0 as f32, i.h as f32 / size.1 as f32))
     }
 
-    fn draw(&self, (a, b): (usize, usize), f: &Fx) {
+    fn draw(&self, f: &Fx) {
         unsafe {
             let c = &self.gpu.ctx;
             c.UpdateSubresource(&self.cb, 0, None, f as *const _ as _, 0, 0);
@@ -634,102 +567,195 @@ impl Stage {
             c.PSSetShader(&self.ps, None);
             c.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            c.PSSetShaderResources(0, Some(&[Some(self.tex[a].1.clone()), Some(self.tex[b].1.clone()), self.title.as_ref().map(|t| t.0.clone())]));
+            c.PSSetShaderResources(0, Some(&[Some(self.tex.1.clone()), self.title.as_ref().map(|t| t.0.clone())]));
             c.Draw(3, 0);
-            c.PSSetShaderResources(0, Some(&[None, None, None]));
+            c.PSSetShaderResources(0, Some(&[None, None]));
             c.OMSetRenderTargets(None, None);
         }
     }
 }
 
-/// Açık klip: kareleri sırayla okur ve tuval boyutuna getirir
+/// Açık klip: istenen ana ilerler, karesini tuval boyutuna getirir
 struct Source {
     clip: usize,
     rd: VideoReader,
     conv: Option<Converter>,
     ov: Option<Overlay>,
     crop: RECT,
+    half: f64,
+    now: Option<Frame>,
+    next: Option<Frame>,
+    ended: bool,
+    /// Son istenen an ve parçası
+    last: Option<(f64, (f64, f64))>,
+    /// Tuvaldeki kare
+    shown: f64,
 }
+// Yalnızca bir iş parçacığı kullanır; önden açan iş parçacığı bittikten sonra devredilir
+unsafe impl Send for Source {}
 
 impl Source {
-    fn open(gpu: &Gpu, clip: usize, (p, e, info): &(PathBuf, Edit, Info), out: (u32, u32)) -> Res<Self> {
-        let ov = if e.layered() { Some(Overlay::new(gpu, e, info, out)?) } else { None };
-        let rd = VideoReader::open(gpu, p)?;
-        let crop = rd.area(e.crop(info.width, info.height));
-        Ok(Self { clip, rd, conv: None, ov, crop })
+    fn open(gpu: &Gpu, clip: usize, c: &Part, vertical: bool, out: (u32, u32)) -> Res<Self> {
+        let aspect = if vertical { Aspect::Vertical } else { Aspect::Wide };
+        let mut e = c.edit.clone();
+        if e.aspect != aspect {
+            (e.aspect, e.crop_pos) = (aspect, 0.5);
+        }
+        let ov = if e.layered() { Some(Overlay::new(gpu, &e, &c.info, out)?) } else { None };
+        let rd = VideoReader::open(gpu, &c.path)?;
+        let crop = rd.area(e.crop(c.info.width, c.info.height));
+        Ok(Self { clip, rd, conv: None, ov, crop, half: 0.5 / c.info.fps.max(1.0) as f64, now: None, next: None, ended: false, last: None, shown: f64::NAN })
     }
 
-    /// Kare için dolu dokunun sırası; gerekirse `keep` dışındakine çevirir.
-    fn load(&mut self, st: &mut Stage, f: &Frame, keep: Option<usize>) -> Res<usize> {
-        if let Some(i) = st.tex.iter().position(|t| t.2 == f.pts) {
-            return Ok(i);
+    /// `want` anında görünen kareye gelir.
+    fn go(&mut self, want: f64, seg: (f64, f64)) -> Res<()> {
+        if self.last.is_none_or(|(t, s)| s != seg || want < t - 1e-6 || want > t + 1.0) {
+            self.rd.seek(want)?;
+            (self.now, self.next, self.ended) = (None, None, false);
         }
-        let i = keep.map_or(0, |k| 1 - k);
+        self.last = Some((want, seg));
+        loop {
+            while self.next.is_none() && !self.ended {
+                match self.rd.next()? {
+                    // Kesilip atılan bölümden tek kare bile görünmez
+                    Some(f) if f.pts < seg.0 - self.half * 0.5 => {}
+                    Some(f) if f.pts < seg.1 - self.half * 0.5 => self.next = Some(f),
+                    _ => self.ended = true,
+                }
+            }
+            if self.next.as_ref().is_some_and(|f| self.now.is_none() || f.pts <= want + 1e-4) {
+                self.now = self.next.take();
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    fn load(&mut self, st: &Stage) -> Res<()> {
+        let f = self.now.as_ref().ok_or("klip okunamadı")?;
+        if f.pts == self.shown {
+            return Ok(());
+        }
         let ins = f.tex_size();
         if self.conv.as_ref().is_none_or(|c| c.in_size != ins) {
             self.conv = Some(Converter::new(&st.gpu, ins, DXGI_FORMAT_NV12, st.size, DXGI_FORMAT_B8G8R8A8_UNORM)?);
         }
         let whole = RECT { left: 0, top: 0, right: st.size.0 as i32, bottom: st.size.1 as i32 };
-        let to = self.ov.as_ref().map_or(&st.tex[i].0, |o| &o.target);
+        let to = self.ov.as_ref().map_or(&st.tex.0, |o| &o.target);
         self.conv.as_mut().unwrap().blt(&f.tex, f.sub, to, 0, self.crop, whole)?;
         if let Some(o) = &self.ov {
             o.draw(f.pts)?;
-            unsafe { st.gpu.ctx.CopyResource(&st.tex[i].0, &o.target) };
+            unsafe { st.gpu.ctx.CopyResource(&st.tex.0, &o.target) };
         }
-        st.tex[i].2 = f.pts;
-        Ok(i)
+        self.shown = f.pts;
+        Ok(())
     }
 }
 
-fn canvas(m: &Montage, edits: &[(PathBuf, Edit, Info)]) -> ((u32, u32), u32) {
-    let short = edits.iter().map(|e| e.2.width.min(e.2.height)).max().unwrap_or(1080).clamp(720, 1440) & !1;
-    let long = (short as f64 * 16.0 / 9.0 / 2.0).round() as u32 * 2;
-    let fps = if edits.iter().any(|e| e.2.fps > 45.0) { 60 } else { 30 };
-    (if m.vertical { (short, long) } else { (long, short) }, fps)
+type Soon = (usize, f64, std::thread::JoinHandle<Res<Source>>);
+
+/// Montajın istenen anını çizer; önizleme ve dosyaya yazma bunu kullanır.
+pub struct Show {
+    st: Stage,
+    title: String,
+    vertical: bool,
+    src: Option<Source>,
+    /// Sıradaki sahne önden açılır, kesmelerde takılma olmaz
+    soon: Option<Soon>,
 }
 
-pub fn make(m: &Montage, dst: &Path, pr: &Progress) -> Res<()> {
-    let r = run(m, dst, pr);
+impl Show {
+    pub fn new(gpu: &Gpu, size: (u32, u32), vertical: bool) -> Res<Self> {
+        Ok(Self { st: Stage::new(gpu, size)?, title: String::new(), vertical, src: None, soon: None })
+    }
+
+    pub fn out(&self) -> &ID3D11Texture2D {
+        &self.st.out
+    }
+
+    /// `ahead`: kareler sırayla isteniyor
+    pub fn draw(&mut self, parts: &Arc<Vec<Part>>, look: &Look, plan: &Plan, t: f64, half: f64, ahead: bool) -> Res<()> {
+        let i = plan.index(t, half);
+        let s = plan.shots.get(i).ok_or("Montajda sahne kalmadı")?;
+        let t = (t - s.start).clamp(0.0, s.len);
+        if self.soon.as_ref().is_some_and(|n| n.0 == s.clip && n.1 == s.from) {
+            let (.., th) = self.soon.take().unwrap();
+            self.src = None;
+            self.src = Some(th.join().map_err(|_| "klip açılamadı")??);
+        }
+        if self.src.as_ref().is_none_or(|x| x.clip != s.clip) {
+            self.src = None;
+            self.src = Some(Source::open(&self.st.gpu, s.clip, &parts[s.clip], self.vertical, self.st.size)?);
+        }
+        let src = self.src.as_mut().unwrap();
+        src.go(s.source(t), s.seg)?;
+        src.load(&self.st)?;
+        if let Some(n) = plan.shots.get(i + 1).filter(|n| ahead && self.soon.as_ref().is_none_or(|q| q.0 != n.clip || q.1 != n.from)) {
+            let (gpu, parts, n, vertical, size) = (self.st.gpu.clone(), parts.clone(), n.clone(), self.vertical, self.st.size);
+            self.soon = Some((n.clip, n.from, std::thread::spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                let mut s = Source::open(&gpu, n.clip, &parts[n.clip], vertical, size)?;
+                s.go(n.from, n.seg)?;
+                Ok(s)
+            })));
+        }
+        if look.title.trim() != self.title {
+            self.title = look.title.trim().into();
+            self.st.title = if self.title.is_empty() { None } else { Some(Stage::title(&self.st.gpu, self.st.size, &self.title)?) };
+        }
+        let mut f = fx(look.style, &plan.shots, i, t, self.st.size.0 as f32 / self.st.size.1 as f32);
+        if let Some((_, w, h)) = self.st.title.as_ref().filter(|_| i == 0) {
+            let end = (s.len - 0.1).min(2.6);
+            let x = ((t - 0.25) / 0.3).clamp(0.0, 1.0) as f32;
+            let gone = ((end - t) / 0.3).clamp(0.0, 1.0) as f32;
+            let k = 1.0 + 0.04 * (t / end) as f32;
+            f.title = [0.5 - w * k / 2.0, 0.5 - h * k / 2.0, 0.5 + w * k / 2.0, 0.5 + h * k / 2.0];
+            f.title_a = x * gone;
+        }
+        self.st.draw(&f);
+        Ok(())
+    }
+}
+
+/// Kısa kenarı `short` olan tuval
+pub fn canvas(short: u32, vertical: bool) -> (u32, u32) {
+    let long = (short as f64 * 16.0 / 9.0 / 2.0).round() as u32 * 2;
+    if vertical { (short, long) } else { (long, short) }
+}
+
+pub fn make(parts: &Arc<Vec<Part>>, look: &Look, heard: Option<&Beats>, scenes: &[Scene], dst: &Path, pr: &Progress) -> Res<()> {
+    let r = run(parts, look, heard, scenes, dst, pr);
     if r.is_err() {
         let _ = std::fs::remove_file(dst);
     }
     r
 }
 
-fn run(m: &Montage, dst: &Path, pr: &Progress) -> Res<()> {
-    let aspect = if m.vertical { Aspect::Vertical } else { Aspect::Wide };
-    let mut edits = vec![];
-    for (p, e) in &m.clips {
-        let info = probe(p)?;
-        let mut e = e.clone();
-        if e.duration() < 0.05 || info.width == 0 {
-            continue;
-        }
-        if e.aspect != aspect {
-            (e.aspect, e.crop_pos) = (aspect, 0.5);
-        }
-        edits.push((p.clone(), e, info));
-    }
-    if edits.is_empty() {
-        return Err("Montaj için klip seçilmedi".into());
-    }
-    let mut p = arrange(m, &edits, pr)?;
-    let (out, fps) = canvas(m, &edits);
-    log(&format!("montaj: {} klip, {} parça, {:.1} sn, {:?} @{fps}, ses {:?}", edits.len(), p.shots.len(), p.total, out, p.level));
+fn run(parts: &Arc<Vec<Part>>, look: &Look, heard: Option<&Beats>, scenes: &[Scene], dst: &Path, pr: &Progress) -> Res<()> {
+    let p = Plan::new(parts, look, heard, scenes);
+    let short = parts.iter().map(|e| e.info.width.min(e.info.height)).max().unwrap_or(1080).clamp(720, 1440) & !1;
+    let out = canvas(short, look.vertical);
+    let fps = if parts.iter().any(|e| e.info.fps > 45.0) { 60 } else { 30 };
+    log(&format!("montaj: {} klip, {} sahne, {:.1} sn, {out:?} @{fps}", parts.len(), p.shots.len(), p.total));
 
     // Ses önce bütünüyle sıkıştırılır; ham hâli görüntü işlenirken yer tutmaz
-    let mut sound: Vec<(Vec<u8>, i64)> = vec![];
-    let mut aac = Aac::new(192_000)?;
-    let whole = p.pcm.len().div_ceil(FRAME * 2) * FRAME * 2;
-    p.pcm.resize(whole, 0.0);
-    for (k, c) in p.pcm.chunks_exact(FRAME * 2).enumerate() {
-        aac.encode(c, (k * FRAME) as i64 * 10_000_000 / 48000, &mut |d, t| {
-            sound.push((d.to_vec(), t));
-            Ok(())
-        })?;
-    }
-    p.pcm = vec![];
-    pr.set(0.22);
+    let mut sent = 0;
+    let sound = {
+        let mut pcm = sound(parts, look, heard, &p, &mut Sounds::default(), &|| pr.check())?;
+        let mut out: Vec<(Vec<u8>, i64)> = vec![];
+        let mut aac = Aac::new(192_000)?;
+        pcm.resize(pcm.len().div_ceil(FRAME * 2) * FRAME * 2, 0.0);
+        for (k, c) in pcm.chunks_exact(FRAME * 2).enumerate() {
+            aac.encode(c, (k * FRAME) as i64 * 10_000_000 / 48000, &mut |d, t| {
+                out.push((d.to_vec(), t));
+                Ok(())
+            })?;
+        }
+        out
+    };
+    pr.set(0.05);
 
     let gpu = Gpu::new(None)?;
     let bitrate = (out.0 as f64 * out.1 as f64 * fps as f64 * 0.16) as u32;
@@ -739,12 +765,11 @@ fn run(m: &Montage, dst: &Path, pr: &Progress) -> Res<()> {
         TrackDesc { name: "Ses".into(), kind: Kind::Audio { bitrate: 192_000 } },
     ];
     let mut mux = Muxer::create(dst, tracks, (p.total * (fps as f64 + 48.0)) as usize + 64)?;
-    let mut st = Stage::new(&gpu, out, &m.title)?;
+    let mut show = Show::new(&gpu, out, look.vertical)?;
     let full = RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 };
     let mut nv = Converter::new(&gpu, out, DXGI_FORMAT_B8G8R8A8_UNORM, out, DXGI_FORMAT_NV12)?;
     let (step, dur) = (1.0 / fps as f64, 10_000_000 / fps as i64);
     let mut started = false;
-    let mut sent = 0;
     macro_rules! sink {
         ($err:ident) => {
             &mut |pk: crate::engine::encoder::Packet, params: &[Vec<u8>]| {
@@ -756,81 +781,28 @@ fn run(m: &Montage, dst: &Path, pr: &Progress) -> Res<()> {
             }
         };
     }
-    let mut src: Option<Source> = None;
-    for i in 0..p.shots.len() {
-        let s = &p.shots[i];
-        if src.as_ref().is_none_or(|x| x.clip != s.clip) {
-            drop(src.take());
-            src = Some(Source::open(&gpu, s.clip, &edits[s.clip], out)?);
-        }
-        let so = src.as_mut().unwrap();
-        st.tex[0].2 = f64::NAN;
-        st.tex[1].2 = f64::NAN;
-        so.rd.seek(s.source(0.0))?;
-        let half = 0.5 / edits[s.clip].2.fps.max(1.0) as f64;
-        let mut now: Option<Frame> = None;
-        let mut next: Option<Frame> = None;
-        let mut ended = false;
-        let end = ((s.start + s.len) * fps as f64).round() as i64;
-        for n in (s.start * fps as f64).round() as i64..end {
-            pr.check()?;
-            let t = (n as f64 * step - s.start).clamp(0.0, s.len);
-            let want = s.source(t);
-            loop {
-                while next.is_none() && !ended {
-                    match so.rd.next()? {
-                        // Kesilip atılan bölümden tek kare bile görünmez
-                        Some(f) if f.pts < s.seg.0 - half * 0.5 => {}
-                        Some(f) if f.pts < s.seg.1 - half * 0.5 => next = Some(f),
-                        _ => ended = true,
-                    }
-                }
-                if next.as_ref().is_some_and(|f| now.is_none() || f.pts <= want + 1e-4) {
-                    now = next.take();
-                } else {
-                    break;
-                }
-            }
-            let Some(a) = &now else { return Err("klip okunamadı".into()) };
-            let ai = so.load(&mut st, a, None)?;
-            let mut fx = look(m.style, &p.shots, &p.beats, i, t, out.0 as f32 / out.1 as f32);
-            let mut bi = ai;
-            // Ağır çekimde ara kareler karıştırılır; hızlı bölümde gerek yok
-            let slow = (s.source(t + step) - want) < step * 0.93;
-            if let Some(b) = next.as_ref().filter(|b| slow && b.pts - a.pts < 0.1) {
-                let k = ((want - a.pts) / (b.pts - a.pts).max(1e-4)).clamp(0.0, 1.0);
-                if k > 0.03 {
-                    bi = so.load(&mut st, b, Some(ai))?;
-                    fx.mix = k as f32;
-                }
-            }
-            if let Some((_, w, h)) = st.title.as_ref().filter(|_| i == 0) {
-                let x = ((t - 0.25) / 0.3) as f32;
-                let gone = ((s.hit - t) / 0.12) as f32;
-                let k = 1.0 + 0.5 * (1.0 - x.clamp(0.0, 1.0)).powi(3) + 0.06 * (t / s.hit) as f32 + 0.5 * (1.0 - gone.clamp(0.0, 1.0));
-                fx.title = [0.5 - w * k / 2.0, 0.5 - h * k / 2.0, 0.5 + w * k / 2.0, 0.5 + h * k / 2.0];
-                fx.title_a = x.clamp(0.0, 1.0) * gone.clamp(0.0, 1.0);
+    for n in 0..(p.total * fps as f64).round() as i64 {
+        pr.check()?;
+        let t = n as f64 * step;
+        let mut err = Ok(());
+        enc.wait_ready(sink!(err))?;
+        err?;
+        let (smp, nv12, sub) = loop {
+            if let Some(x) = enc.frame() {
+                break x;
             }
             let mut err = Ok(());
-            enc.wait_ready(sink!(err))?;
+            enc.wait_event(sink!(err))?;
             err?;
-            let (smp, nv12, sub) = loop {
-                if let Some(x) = enc.frame() {
-                    break x;
-                }
-                let mut err = Ok(());
-                enc.wait_event(sink!(err))?;
-                err?;
-            };
-            st.draw((ai, bi), &fx);
-            nv.blt(&st.out, 0, &nv12, sub, full, full)?;
-            enc.submit(&smp, (n as f64 * step * 1e7).round() as i64, dur)?;
-            while started && sent < sound.len() && sound[sent].1 as f64 <= n as f64 * step * 1e7 {
-                mux.sample(1, &sound[sent].0, sound[sent].1, FRAME_100NS, true)?;
-                sent += 1;
-            }
-            pr.set(0.22 + 0.77 * n as f64 * step / p.total);
+        };
+        show.draw(parts, look, &p, t, step / 2.0, true)?;
+        nv.blt(show.out(), 0, &nv12, sub, full, full)?;
+        enc.submit(&smp, (t * 1e7).round() as i64, dur)?;
+        while started && sent < sound.len() && sound[sent].1 as f64 <= t * 1e7 {
+            mux.sample(1, &sound[sent].0, sound[sent].1, FRAME_100NS, true)?;
+            sent += 1;
         }
+        pr.set(0.05 + 0.94 * t / p.total);
     }
     let mut err = Ok(());
     enc.finish(sink!(err))?;
@@ -847,37 +819,86 @@ fn run(m: &Montage, dst: &Path, pr: &Progress) -> Res<()> {
 mod tests {
     use super::*;
 
-    fn shot(seg: (f64, f64), at: f64, hit: f64, len: f64) -> Shot {
-        Shot { clip: 0, seg, at, start: 0.0, len, hit, big: true, same: false, warp: vec![], fit: (1.0, 1.0) }
+    fn part(segments: Vec<(f64, f64)>) -> Part {
+        let info = Info { duration: 60.0, width: 1920, height: 1080, fps: 60.0, ..Default::default() };
+        let mut edit = Edit::new(&info);
+        edit.segments = segments;
+        Part { path: "a.mp4".into(), edit, info, moments: vec![(30.0, true), (10.0, true), (50.0, false)], level: 1.0 }
+    }
+
+    fn look(style: Style) -> Look {
+        Look { style, music: Music::Fast, vertical: false, game: 1.0, voices: false, title: String::new() }
     }
 
     #[test]
-    fn moment_lands_on_the_beat_and_stays_inside_the_cut() {
-        for style in [Style::Lively, Style::Cinema, Style::Plain] {
-            for (seg, at) in [((0.0, 60.0), 30.0), ((10.0, 11.0), 10.9), ((5.0, 40.0), 39.9), ((5.0, 40.0), 5.0)] {
-                let mut s = shot(seg, at, 1.7, 3.4);
-                s.shape(style, false);
-                assert!((s.source(1.7) - s.at).abs() < 0.01, "{style:?} an kaymış");
-                let mut old = f64::MIN;
-                for i in 0..=340 {
-                    let x = s.source(i as f64 / 100.0);
-                    assert!(x >= seg.0 && x <= seg.1 && x >= old, "{style:?} {x}");
-                    old = x;
+    fn moment_lands_on_the_beat_at_normal_speed_inside_the_cut() {
+        for style in [Style::Cinema, Style::Plain] {
+            for (seg, at) in [((0.0, 60.0), 30.0), ((10.0, 11.0), 10.9), ((5.0, 40.0), 39.9), ((5.0, 40.0), 5.0), ((3.0, 3.2), 3.1)] {
+                for size in 0..=2 {
+                    let p = Plan::new(&[part(vec![seg])], &look(style), None, &[Scene { clip: 0, at, size }]);
+                    let s = &p.shots[0];
+                    assert!(s.from >= seg.0 && s.source(s.len) <= seg.1, "{style:?} {s:?}");
+                    // Kaynakta yer varsa görüntü bire bir hızda akar
+                    if seg.1 - seg.0 > 0.5 {
+                        assert!((s.source(s.len) - s.source(0.0) - s.len).abs() < 1e-6, "{style:?} {s:?}");
+                    }
+                    if size == 0 {
+                        assert!((s.from - seg.0).abs() < 1e-9 && (s.len - (seg.1 - seg.0)).abs() < 1e-9);
+                    }
+                    if at == 30.0 {
+                        assert!((s.source(s.hit) - at).abs() < 1e-6);
+                    }
                 }
             }
-            let mut s = shot((0.0, 60.0), 30.0, 1.7, 3.4);
-            s.shape(style, false);
-            assert_eq!(s.at, 30.0);
+        }
+    }
+
+    #[test]
+    fn scenes_follow_each_other_without_gaps() {
+        let parts = [part(vec![(0.0, 60.0)]), part(vec![(0.0, 60.0)])];
+        let l = look(Style::Plain);
+        let v = suggest(&parts, &l, None, 30);
+        let p = Plan::new(&parts, &l, None, &v);
+        assert!(v.iter().any(|s| s.clip == 1) && (p.total - 30.0).abs() < 18.0);
+        for (i, w) in p.shots.windows(2).enumerate() {
+            assert!((w[0].start + w[0].len - w[1].start).abs() < 1e-9);
+            assert_eq!(p.index(w[1].start, 0.0), i + 1);
+        }
+        // Süre verilmediyse durgun an alınmaz
+        assert!(suggest(&parts, &l, None, 0).iter().all(|s| s.at != 50.0));
+    }
+
+    #[test]
+    fn trimmed_clips_enter_as_they_are() {
+        let parts = [part(vec![(12.3, 20.0), (25.0, 26.1)]), part(vec![(0.0, 60.0)]), part(vec![(40.0, 47.77)])];
+        let b = Beats { times: (0..40).map(|i| i as f64 * 0.47).collect(), power: vec![0.1; 40], phase: 0, loud: 0.1 };
+        for (music, heard) in [(Music::None, None), (Music::Fast, None), (Music::File("m.mp3".into()), Some(&b))] {
+            for length in [0, 15, 60] {
+                let l = Look { music: music.clone(), ..look(Style::Plain) };
+                let v = suggest(&parts, &l, heard, length);
+                let p = Plan::new(&parts, &l, heard, &v);
+                let cut: Vec<_> = p.shots.iter().filter(|s| s.clip != 1).map(|s| (s.from, s.from + s.len)).collect();
+                assert_eq!(cut.len(), 3);
+                for (a, b) in cut.iter().zip([(12.3, 20.0), (25.0, 26.1), (40.0, 47.77)]) {
+                    assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9, "{a:?} {b:?}");
+                }
+                assert!(p.shots.iter().any(|s| s.clip == 1));
+                for w in p.shots.windows(2) {
+                    assert!((w[0].start + w[0].len - w[1].start).abs() < 1e-9);
+                }
+                let end = p.shots.last().unwrap();
+                assert!((end.start + end.len - p.total).abs() < 1e-9 && p.parts.iter().all(|m| m.1 < p.total));
+            }
         }
     }
 
     #[test]
     fn every_clip_appears_and_length_is_kept() {
-        for (n, budget) in [(1, 36), (3, 48), (10, 140), (40, 64)] {
-            let v = share_out(&vec![6; n], 4, budget);
+        for (n, budget) in [(1, 9), (3, 12), (10, 35), (40, 16)] {
+            let v = share_out(&vec![6; n], budget);
             assert!(v.len() == n && v.iter().all(|x| x.0 >= 1 && x.0 <= 6));
-            let used: usize = 4 + v.iter().map(|x| x.0 * 4 + if x.1 { 4 } else { 0 }).sum::<usize>();
-            assert!(used <= budget.max(n * 4 + 8), "{n} klip {used}/{budget}");
+            let used: usize = v.iter().map(|x| x.0 + x.1 as usize).sum();
+            assert!(used <= budget.max(n + 1), "{n} klip {used}/{budget}");
         }
     }
 

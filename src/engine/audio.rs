@@ -545,7 +545,8 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stop
                             frames.extend(d.chunks_exact(2).map(|x| [x[0], x[1]]));
                         }
                         if !frames.is_empty() {
-                            line.add(&frames, idx(t));
+                            // Saati ileri giden aygıt kuyruğu büyütemesin
+                            line.add(&frames, idx(t).min(target + LATENCY));
                         }
                     }
                     if let Some(e) = got.err.take() {

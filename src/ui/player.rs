@@ -329,15 +329,25 @@ fn audio(path: &Path, tracks: &[(usize, f32)], segs: &[(f64, f64)], stop: &Atomi
         let _ = ready.send(Instant::now());
         return Ok(());
     }
+    let rs = std::cell::RefCell::new(rs);
+    let seek = &mut |t: f64| rs.borrow_mut().iter_mut().try_for_each(|r| r.0.seek(t));
+    let fill = &mut |p: i64, buf: &mut [f32]| rs.borrow_mut().iter_mut().try_for_each(|(r, g)| r.mix(p, buf, *g).map(|_| ()));
+    pump(segs, seek, fill, stop, gain, ready)
+}
+
+/// Aralıkları sırayla hoparlöre akıtır. `fill` verilen örnekten başlayan boş tamponu doldurur,
+/// `ready` ilk sesin duyulacağı anı bildirir.
+pub(super) fn pump(segs: &[(f64, f64)], seek: &mut dyn FnMut(f64) -> Res<()>, fill: &mut dyn FnMut(i64, &mut [f32]) -> Res<()>, stop: &AtomicBool, gain: &AtomicU32, ready: &mpsc::Sender<Instant>) -> Res<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
     let out = Renderer::open(120)?;
     let mut buf = vec![];
     let mut started = false;
     let mut vol = f32::from_bits(gain.load(Acquire));
     for &(a, b) in segs {
         let (mut p, end) = ((a * 48000.0).round() as i64, (b * 48000.0).round() as i64);
-        for r in &mut rs {
-            r.0.seek(a)?;
-        }
+        seek(a)?;
         while p < end {
             if stop.load(Acquire) {
                 return Ok(());
@@ -346,9 +356,7 @@ fn audio(path: &Path, tracks: &[(usize, f32)], segs: &[(f64, f64)], stop: &Atomi
             if n > 0 {
                 buf.clear();
                 buf.resize(n * 2, 0.0);
-                for (r, g) in &mut rs {
-                    r.mix(p, &mut buf, *g)?;
-                }
+                fill(p, &mut buf)?;
                 // Düzey parça içinde yavaşça değişir; basamak çıtırtı yapar
                 let to = f32::from_bits(gain.load(Acquire));
                 let step = (to - vol) / n as f32;

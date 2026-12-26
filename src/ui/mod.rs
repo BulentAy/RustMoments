@@ -5,6 +5,7 @@ mod dialogs;
 mod editor;
 mod library;
 pub mod meta;
+pub mod montage;
 mod mic;
 mod painter;
 mod pages;

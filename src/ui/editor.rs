@@ -94,7 +94,7 @@ impl Drop for Editor {
     }
 }
 
-fn enter<R>(ui: &mut Ui, r: Rect, l: Layout, f: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn enter<R>(ui: &mut Ui, r: Rect, l: Layout, f: impl FnOnce(&mut Ui) -> R) -> R {
     let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(l));
     f(&mut c)
 }
@@ -796,12 +796,11 @@ impl Editor {
             }
             let b = button(ui, ic::PICTURE, name("Resim"), None, self.edit.covers.len() < MAX_COVERS).on_hover_text("Videonun bir yerini resimle ya da düz renkle kapat");
             if self.edit.covers.len() < MAX_COVERS {
-                Popup::menu(&b).show(|ui| {
-                    ui.set_min_width(190.0);
-                    if ui.button("Resim seç…").clicked() {
+                menu(Popup::menu(&b), 190.0, |ui| {
+                    if menu_item(ui, ic::PICTURE, "Resim seç…", None, true) {
                         app.pick(Pick::Image);
                     }
-                    if ui.button("Düz renk kutu").clicked() {
+                    if menu_item(ui, ic::COLOR, "Düz renk kutu", None, true) {
                         self.add_cover(None, 0.25, 0.2);
                     }
                 });
@@ -858,27 +857,26 @@ impl Editor {
         enter(ui, all, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let more = icon_button(ui, ic::MORE, "Diğer", true);
-            Popup::menu(&more).show(|ui| {
-                ui.set_min_width(210.0);
-                if ui.add_enabled(app.job.is_none(), Button::new("Bu kareyi resim olarak kaydet")).clicked() {
+            menu(Popup::menu(&more), 256.0, |ui| {
+                if menu_item(ui, ic::PICTURE, "Bu kareyi resim olarak kaydet", None, app.job.is_none()) {
                     self.snapshot(app);
                 }
-                if ui.button("Dışa aktar…").clicked() {
+                if menu_item(ui, ic::EXPORT, "Dışa aktar…", None, true) {
                     self.export_dialog(app);
                 }
-                if ui.button("Yeniden adlandır").clicked() {
+                if menu_item(ui, ic::EDIT, "Yeniden adlandır", None, true) {
                     app.dialog = Some(Dialog::Rename { path: self.path.clone(), name: self.name.clone() });
                 }
-                if ui.button("Klasörde göster").clicked() {
+                if menu_item(ui, ic::FOLDER, "Klasörde göster", None, true) {
                     reveal_in_explorer(&self.path);
                 }
-                if ui.add_enabled(self.edit != self.original, Button::new("Düzenlemeleri sıfırla")).clicked() {
+                if menu_item(ui, ic::UNDO, "Düzenlemeleri sıfırla", None, self.edit != self.original) {
                     self.edit = self.original.clone();
                     self.seg = 0;
                     (self.text, self.cover) = (None, None);
                 }
-                ui.separator();
-                if ui.button(RichText::new("Klibi sil").color(RED)).clicked() {
+                menu_line(ui);
+                if menu_item(ui, ic::DELETE, "Klibi sil", Some(RED), true) {
                     app.dialog = Some(Dialog::Delete(self.path.clone()));
                 }
             });
@@ -1200,7 +1198,7 @@ impl Editor {
 }
 
 #[derive(Clone, Copy)]
-enum Glyph {
+pub(super) enum Glyph {
     Icon(&'static str),
     /// Oynuyor mu
     Play(bool),
@@ -1208,7 +1206,7 @@ enum Glyph {
     Skip(bool, bool),
 }
 
-fn round_button(ui: &mut Ui, c: Pos2, r: f32, g: Glyph, tip: &str) -> Response {
+pub(super) fn round_button(ui: &mut Ui, c: Pos2, r: f32, g: Glyph, tip: &str) -> Response {
     let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(r * 2.0)), ui.id().with(("yuvarlak", tip)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
     let h = hot(ui.ctx(), resp.id, resp.hovered(), 0.14);

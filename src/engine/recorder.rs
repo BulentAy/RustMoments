@@ -140,7 +140,7 @@ impl Engine {
 
         // VBR tepe payı + kaydetme sırasında üzerine yazılmaması için 8 sn fazlalık
         let bps = cfg.bitrate_mbps as u64 * 1_200_000 + 800_000;
-        let ring = Ring::new(bps / 8 * (cfg.clip_seconds as u64 + 8), cfg.ring_in_ram)?;
+        let ring = Ring::new(bps / 8 * (cfg.clip_seconds as u64 + 8), (cfg.clip_seconds as i64 + 8) * 10_000_000, cfg.ring_in_ram)?;
         let sink = Arc::new(Mutex::new(Sink { ring, codec: cfg.codec, size: (0, 0), params: vec![], audio_names: names, file: None, file_error: None }));
         let (stats, stop, live) = (Arc::new(Stats::default()), Arc::new(AtomicBool::new(false)), Arc::new(Live::new(cfg)));
 

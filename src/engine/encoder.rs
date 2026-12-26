@@ -2,6 +2,7 @@
 use super::gpu::Gpu;
 use crate::config::Codec;
 use crate::util::{from_wide, Ctx, Res};
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use windows::core::{Interface, GUID};
 use windows::Win32::Foundation::{E_NOTIMPL, LUID};
@@ -67,6 +68,10 @@ pub struct VideoEncoder {
     pub size: (u32, u32),
     scratch: Vec<u8>,
     drained: bool,
+    /// Gönderilip henüz sıkışmış hâli gelmeyen karelerin zamanları
+    sent: VecDeque<i64>,
+    dur: i64,
+    shifted: bool,
 }
 unsafe impl Send for VideoEncoder {}
 
@@ -211,6 +216,9 @@ impl VideoEncoder {
                 size: (c.width, c.height),
                 scratch: vec![],
                 drained: false,
+                sent: VecDeque::new(),
+                dur: 0,
+                shifted: false,
             })
         }
     }
@@ -236,6 +244,11 @@ impl VideoEncoder {
             s.SetSampleDuration(dur).ctx("süre")?;
             self.mft.ProcessInput(self.in_id, s, 0).ctx("ProcessInput")?;
             self.need = self.need.saturating_sub(1);
+            if self.sent.len() >= 256 {
+                self.sent.pop_front();
+            }
+            self.sent.push_back(pts);
+            self.dur = dur;
             Ok(())
         }
     }
@@ -308,7 +321,11 @@ impl VideoEncoder {
             return Err(format!("ProcessOutput: {e}"));
         }
         let Some(s) = sample else { return Ok(()) };
-        let pts = s.GetSampleTime().unwrap_or(0);
+        let got = s.GetSampleTime().unwrap_or(i64::MIN / 2);
+        let pts = own_time(&mut self.sent, got, self.dur);
+        if (pts - got).abs() > self.dur && !std::mem::replace(&mut self.shifted, true) {
+            crate::util::log(&format!("{} kare zamanını kaydırıyor: {pts} yerine {got}", self.name));
+        }
         let mut key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
         let buf = s.ConvertToContiguousBuffer().ctx("tampon")?;
         let (mut p, mut len) = (std::ptr::null_mut(), 0);
@@ -369,6 +386,13 @@ impl Drop for VideoEncoder {
     }
 }
 
+/// Karenin bizim verdiğimiz zamanı. Bazı sürücüler kareyi başka bir zamanla geri verir; dosyanın
+/// başlangıcı ona göre belirlenirse sesin tamamı başlangıçtan önce kalıp atılır.
+fn own_time(sent: &mut VecDeque<i64>, got: i64, dur: i64) -> i64 {
+    let i = sent.iter().position(|p| (p - got).abs() <= dur / 2).unwrap_or(0);
+    sent.remove(i).unwrap_or(got)
+}
+
 fn set_709(t: &IMFMediaType) -> Res<()> {
     unsafe {
         t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32).ctx("renk")?;
@@ -410,6 +434,15 @@ pub fn nals(d: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frames_keep_their_own_time() {
+        for shift in [0, 3, 36_000_000_000, -500_000, i64::MIN / 2] {
+            let mut q: std::collections::VecDeque<i64> = (0..5).map(|i| i * 166_667).collect();
+            for i in 0..5 {
+                assert_eq!(super::own_time(&mut q, i * 166_667 + shift, 166_667), i * 166_667);
+            }
+        }
+    }
     #[test]
     fn splits_annexb() {
         let d = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 9, 9, 9];

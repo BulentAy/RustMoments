@@ -33,6 +33,8 @@ struct App {
     hwnd: HWND,
     cfg: Config,
     engine: Option<Engine>,
+    /// Son kaydedilen oyun; motor o arkadayken yeniden başlayabilsin
+    last: Option<Target>,
     shared: Option<Shared>,
     status: Status,
     toast: Toast,
@@ -80,6 +82,7 @@ impl App {
             return;
         }
         self.engine = None;
+        self.last = (t.hwnd != 0).then(|| t.clone());
         match Engine::start(t, &self.cfg) {
             Ok(e) => {
                 self.error.clear();
@@ -129,6 +132,12 @@ impl App {
             if !same && !e_recording(&self.engine) {
                 if let Some(t) = detect::detect(&self.cfg, fg) {
                     if self.engine.as_ref().is_none_or(|e| e.target.hwnd != t.hwnd) {
+                        self.start(t);
+                    }
+                } else if self.engine.is_none() {
+                    // Alt tab sırasında duran motor, oyunun öne gelmesini beklemeden sürer
+                    self.last = self.last.take().filter(detect::alive);
+                    if let Some(t) = self.last.clone().filter(|t| !unsafe { IsIconic(HWND(t.hwnd as _)) }.as_bool()) {
                         self.start(t);
                     }
                 }
@@ -258,6 +267,9 @@ impl App {
         if (old.needs_restart(&self.cfg) || old.clips_dir != self.cfg.clips_dir || blocked) && !e_recording(&self.engine) {
             self.engine = None;
             self.retry_at = Instant::now();
+            if blocked {
+                self.last = None;
+            }
         } else if let Some(e) = &self.engine {
             e.live.set(&self.cfg);
         }
@@ -445,7 +457,7 @@ pub fn run() -> Res<()> {
         let mut app = App {
             hwnd,
             cfg: Config::load(),
-            engine: None,
+            engine: None, last: None,
             shared: Shared::open(),
             status: Status::default(),
             toast: Toast::new(inst),

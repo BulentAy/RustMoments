@@ -24,6 +24,7 @@ pub fn listen(proxy: EventLoopProxy<Repaint>) -> Receiver<Step> {
                 "down" => Step::Events(vec![Event::PointerMoved(at()), button(true)]),
                 "up" => Step::Events(vec![Event::PointerMoved(at()), button(false)]),
                 "mdown" | "mup" => Step::Events(vec![Event::PointerMoved(at()), Event::PointerButton { pos: at(), button: PointerButton::Middle, pressed: k == "mdown", modifiers: Modifiers::NONE }]),
+                "rdown" | "rup" => Step::Events(vec![Event::PointerMoved(at()), Event::PointerButton { pos: at(), button: PointerButton::Secondary, pressed: k == "rdown", modifiers: Modifiers::NONE }]),
                 "wheel" => Step::Events(vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, n[0]), modifiers: Modifiers::NONE }]),
                 "text" => Step::Events(vec![Event::Text(v.into())]),
                 "key" => {

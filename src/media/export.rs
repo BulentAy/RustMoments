@@ -553,6 +553,12 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
     for (k, d, t) in held.drain(..) {
         mux.sample(k, &d, t, FRAME_100NS, true)?;
     }
+    let n: Vec<_> = (0..=audio.len()).map(|k| mux.count(k)).collect();
+    log(&format!("dışa aktarıldı: kare ve ses paketleri {n:?} | {}", enc.name));
+    // Sessiz bir dosya bırakmaktansa haber ver
+    if total > 0.5 && n.contains(&0) {
+        return Err("Klibin sesi yazılamadı".into());
+    }
     mux.finish()?;
     pr.set(1.0);
     Ok(())

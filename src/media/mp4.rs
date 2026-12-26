@@ -134,6 +134,11 @@ impl Muxer {
         self.put(data)
     }
 
+    /// Kanala yazılan paket sayısı
+    pub fn count(&self, track: usize) -> usize {
+        self.tracks[track].sizes.len()
+    }
+
     pub fn set_params(&mut self, track: usize, p: &[Vec<u8>]) {
         if let Kind::Video { params, .. } = &mut self.tracks[track].d.kind {
             if params.is_empty() {

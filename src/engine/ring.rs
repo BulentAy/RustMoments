@@ -19,8 +19,44 @@ pub struct Meta {
 
 enum Store {
     Disk(File),
-    Ram(Mutex<Box<[u8]>>),
+    Ram(Mutex<Blocks>),
 }
+
+/// RAM tamponu: yalnızca saklanan paketler kadar yer tutar, eskiyen bloklar geri verilir.
+#[derive(Default)]
+struct Blocks {
+    /// `q` başındaki bloğun sırası
+    first: u64,
+    q: VecDeque<Box<[u8]>>,
+}
+const BLOCK: u64 = 1 << 20;
+
+impl Blocks {
+    fn rw(&mut self, mut off: u64, mut buf: &mut [u8], write: bool) -> Res<()> {
+        while !buf.is_empty() {
+            let (b, at) = (off / BLOCK, (off % BLOCK) as usize);
+            let n = (BLOCK as usize - at).min(buf.len());
+            let Some(i) = b.checked_sub(self.first) else { return Err(LATE.into()) };
+            while write && self.q.len() as u64 <= i {
+                self.q.push_back(vec![0; BLOCK as usize].into_boxed_slice());
+            }
+            let Some(s) = self.q.get_mut(i as usize).map(|s| &mut s[at..at + n]) else { return Err(LATE.into()) };
+            let (a, rest) = buf.split_at_mut(n);
+            if write { s.copy_from_slice(a) } else { a.copy_from_slice(s) }
+            (off, buf) = (off + n as u64, rest);
+        }
+        Ok(())
+    }
+
+    /// `off` öncesine artık gerek yok
+    fn free(&mut self, off: u64) {
+        while (self.first + 1) * BLOCK <= off && self.q.pop_front().is_some() {
+            self.first += 1;
+        }
+    }
+}
+
+const LATE: &str = "disk çok yavaş: klip kaydedilirken tampon doldu";
 
 pub struct Data {
     store: Store,
@@ -30,6 +66,10 @@ pub struct Data {
 
 impl Data {
     fn rw(&self, off: u64, buf: &mut [u8], write: bool) -> Res<()> {
+        let f = match &self.store {
+            Store::Disk(f) => f,
+            Store::Ram(m) => return m.lock().unwrap().rw(off, buf, write),
+        };
         let pos = off % self.cap;
         let first = ((self.cap - pos) as usize).min(buf.len());
         let (a, b) = buf.split_at_mut(first);
@@ -37,17 +77,12 @@ impl Data {
             let mut done = 0;
             while done < part.len() {
                 let at = p + done as u64;
-                done += match (&self.store, write) {
-                    (Store::Disk(f), true) => f.seek_write(&part[done..], at).ctx("tampon yazılamadı (disk dolu olabilir)")?,
-                    (Store::Disk(f), false) => match f.seek_read(&mut part[done..], at).ctx("tampon okunamadı")? {
+                done += if write {
+                    f.seek_write(&part[done..], at).ctx("tampon yazılamadı (disk dolu olabilir)")?
+                } else {
+                    match f.seek_read(&mut part[done..], at).ctx("tampon okunamadı")? {
                         0 => return Err("tampon beklenmedik şekilde bitti".into()),
                         n => n,
-                    },
-                    (Store::Ram(m), w) => {
-                        let mut g = m.lock().unwrap();
-                        let s = &mut g[at as usize..at as usize + part.len()];
-                        if w { s.copy_from_slice(part) } else { part.copy_from_slice(s) }
-                        part.len()
                     }
                 };
             }
@@ -60,7 +95,7 @@ impl Data {
         out.resize(m.len as usize, 0);
         self.rw(m.off, out, false)?;
         if self.head.load(Ordering::SeqCst) > m.off + self.cap {
-            return Err("disk çok yavaş: klip kaydedilirken tampon doldu".into());
+            return Err(LATE.into());
         }
         Ok(())
     }
@@ -69,12 +104,15 @@ impl Data {
 pub struct Ring {
     pub data: Arc<Data>,
     pkts: VecDeque<Meta>,
+    /// Bundan eski paketler atılır (100 ns). Hareketsiz görüntü az yer kapladığı için yalnızca
+    /// boyuta bakmak saatlerce veri biriktirir.
+    keep: i64,
 }
 
 impl Ring {
-    pub fn new(cap: u64, in_ram: bool) -> Res<Self> {
+    pub fn new(cap: u64, keep: i64, in_ram: bool) -> Res<Self> {
         let store = if in_ram {
-            Store::Ram(Mutex::new(vec![0u8; cap as usize].into_boxed_slice()))
+            Store::Ram(Mutex::default())
         } else {
             const DELETE_ON_CLOSE: u32 = 0x0400_0000;
             let p = crate::util::cache_dir().join(format!("replay-{}.tmp", std::process::id()));
@@ -82,7 +120,7 @@ impl Ring {
                 std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).custom_flags(DELETE_ON_CLOSE).open(p).ctx("replay tamponu açılamadı")?,
             )
         };
-        Ok(Self { data: Arc::new(Data { store, cap, head: AtomicU64::new(0) }), pkts: VecDeque::new() })
+        Ok(Self { data: Arc::new(Data { store, cap, head: AtomicU64::new(0) }), pkts: VecDeque::new(), keep })
     }
 
     pub fn push(&mut self, track: u8, key: bool, pts: i64, dur: u32, data: &mut [u8]) -> Res<()> {
@@ -91,8 +129,11 @@ impl Ring {
             return Ok(());
         }
         let off = self.data.head.load(Ordering::Relaxed);
-        while self.pkts.front().is_some_and(|p| p.off + self.data.cap < off + len) {
+        while self.pkts.front().is_some_and(|p| p.off + self.data.cap < off + len || p.pts < pts - self.keep) {
             self.pkts.pop_front();
+        }
+        if let Store::Ram(m) = &self.data.store {
+            m.lock().unwrap().free(self.pkts.front().map_or(off, |p| p.off));
         }
         // Okuyucu, üzerine yazma başlamadan önce haberdar olmalı.
         self.data.head.store(off + len, Ordering::SeqCst);
@@ -121,7 +162,7 @@ impl Ring {
 mod tests {
     use super::*;
     fn run(ram: bool) {
-        let mut r = Ring::new(10_000, ram).unwrap();
+        let mut r = Ring::new(10_000, i64::MAX / 4, ram).unwrap();
         for i in 0..500i64 {
             let mut d = vec![i as u8; 100 + (i as usize * 37) % 300];
             r.push(0, i % 10 == 0, i * 100, 100, &mut d).unwrap();
@@ -140,6 +181,19 @@ mod tests {
             r.push(0, false, i * 100, 100, &mut vec![0; 200]).unwrap();
         }
         assert!(r.data.read(&old, &mut b).is_err());
+    }
+    /// Hareketsiz ekran: az veri gelse de tampon yalnızca istenen süreyi tutar
+    #[test]
+    fn quiet_screen_does_not_pile_up() {
+        let mut r = Ring::new(1 << 30, 1000, true).unwrap();
+        for i in 0..50_000i64 {
+            r.push(0, i % 10 == 0, i, 1, &mut vec![7; 5000]).unwrap();
+            assert!(r.pkts.len() <= 1002);
+        }
+        let Store::Ram(m) = &r.data.store else { unreachable!() };
+        assert!(m.lock().unwrap().q.len() <= 7);
+        let (s, mut b) = (r.select(900, i64::MAX), vec![]);
+        assert!(s.len() >= 900 && s.iter().all(|p| r.data.read(p, &mut b).is_ok() && b == [7; 5000]));
     }
     #[test]
     fn disk_ring() {

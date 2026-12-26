@@ -160,10 +160,10 @@ pub fn listen(r: &mut AudioReader, check: &dyn Fn() -> Res<()>) -> Res<Beats> {
     Ok(track(e))
 }
 
-/// Klibin öne çıkan anları, en iyiden başlayarak: (parça sırası, an). Ses patlamaları (silah, vuruş) aranır, duran
+/// Klibin öne çıkan anları, en iyiden başlayarak. Ses patlamaları (silah, vuruş) aranır, duran
 /// ekranlar geriye düşer; klip an yaşandıktan sonra alındığı için sona yakın olanlar öne geçer.
-/// `picky`: en iyisinin yarısı kadar bile hareketli olmayanlar alınmaz.
-pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)], picky: bool, check: &dyn Fn() -> Res<()>) -> Res<(Vec<(usize, f64)>, f32)> {
+/// `true`: en iyisinin en az yarısı kadar hareketli.
+pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)], check: &dyn Fn() -> Res<()>) -> Res<(Vec<(f64, bool)>, f32)> {
     const STEP: usize = 2400;
     let total: f64 = segs.iter().map(|s| s.1 - s.0).sum();
     let mut v: Vec<(usize, f64, f32, f32)> = vec![];
@@ -204,14 +204,14 @@ pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)],
         let mut left = total * f;
         for (k, s) in segs.iter().enumerate() {
             if left <= s.1 - s.0 || k + 1 == segs.len() {
-                return (k, (s.0 + left).min(s.1));
+                return (s.0 + left).min(s.1);
             }
             left -= s.1 - s.0;
         }
-        (0, 0.0)
+        0.0
     };
     if loud < 1e-3 {
-        return Ok(([0.72, 0.4, 0.88, 0.2, 0.55].iter().map(|&f| place(f)).collect(), loud));
+        return Ok(([0.72, 0.4, 0.88, 0.2, 0.55].iter().map(|&f| (place(f), true)).collect(), loud));
     }
     let burst: Vec<f32> = (0..v.len()).map(|i| {
         let old = &crack[i.saturating_sub(4)..i];
@@ -248,24 +248,21 @@ pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)],
         ((0.5 * now / loud + 0.6 * ((now - old) / loud).clamp(0.0, 1.5) + hit + 0.8 * fight.min(2.0)) * w * motion(v[i].1), i)
     }).collect();
     score.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out: Vec<(usize, f64)> = vec![];
-    let least = if picky { score.first().map_or(0.0, |s| s.0 * 0.5) } else { 0.0 };
+    let mut out: Vec<(usize, f64, bool)> = vec![];
+    let least = score.first().map_or(0.0, |s| s.0 * 0.5);
     for (g, i) in score {
-        if g < least {
-            break;
-        }
         let (k, t, ..) = v[i];
         if out.iter().all(|o| o.0 != k || (o.1 - t).abs() > 4.2) {
-            out.push((k, t));
+            out.push((k, t, g >= least));
             if out.len() == 10 {
                 break;
             }
         }
     }
     if out.is_empty() {
-        out.push(place(0.7));
+        return Ok((vec![(place(0.7), true)], loud));
     }
-    Ok((out, loud))
+    Ok((out.into_iter().map(|o| (o.1, o.2)).collect(), loud))
 }
 
 pub struct Noise(pub u32);

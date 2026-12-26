@@ -211,6 +211,9 @@ pub mod ic {
     pub const PICTURE: &str = "\u{E8B9}";
     pub const FILM: &str = "\u{E8A9}";
     pub const MUSIC: &str = "\u{E8D6}";
+    pub const COLOR: &str = "\u{E790}";
+    pub const EDIT: &str = "\u{E70F}";
+    pub const EXPORT: &str = "\u{EDE1}";
     pub const WARN: &str = "\u{E7BA}";
 }
 
@@ -342,6 +345,44 @@ pub fn wide_button(ui: &mut Ui, ico: &str, text: &str, fill: Option<Color32>, en
         x += s.x + gap;
     }
     if enabled { sure(resp).on_hover_cursor(CursorIcon::PointingHand) } else { resp }
+}
+
+/// Açılan menü: düğmesinden hafifçe kayarak belirir, dışına ya da bir satıra basınca kapanır.
+pub fn menu(p: Popup, width: f32, f: impl FnOnce(&mut Ui)) {
+    p.gap(8.0).frame(Frame::NONE).show(|ui| {
+        // Her açılışta baştan belirsin: arada çizilmeyen kare olduysa yeni açılmıştır
+        let (id, n) = (ui.id().with("acilis"), ui.ctx().cumulative_pass_nr());
+        let at = ui.ctx().data(|d| d.get_temp::<(Instant, u64)>(id)).filter(|o| n <= o.1 + 1).map_or_else(Instant::now, |o| o.0);
+        ui.ctx().data_mut(|d| d.insert_temp(id, (at, n)));
+        let t = ease(ui.ctx(), at, 0.0, 0.18);
+        faded(ui, t, vec2(0.0, 10.0 * (1.0 - t)), |ui| {
+            let shadow = epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) };
+            Frame::NONE.fill(SIDE).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(12).shadow(shadow).inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                f(ui);
+            });
+        });
+    });
+}
+
+/// Menü satırı: solda simgesi, üstüne gelince dolan zemini
+pub fn menu_item(ui: &mut Ui, ico: &str, text: &str, color: Option<Color32>, enabled: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, text));
+    let t = hot(ui.ctx(), resp.id, resp.hovered() && enabled, 0.12);
+    let k = if enabled { 1.0 } else { 0.4 };
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    p.rect_filled(r, 8, color.map_or(CARD_HI, |c| c.gamma_multiply(0.22)).gamma_multiply(t));
+    p.text(r.left_center() + vec2(20.0, 0.0), Align2::CENTER_CENTER, ico, FontId::new(15.0, icons()), color.unwrap_or(DIM.lerp_to_gamma(TEXT, t)).gamma_multiply(k));
+    p.text(r.left_center() + vec2(40.0, 0.0), Align2::LEFT_CENTER, text, FontId::proportional(14.0), color.unwrap_or(TEXT).gamma_multiply(k));
+    enabled && sure(resp).on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Menüde grupları ayıran ince çizgi
+pub fn menu_line(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().hline(r.x_range().shrink(8.0), r.center().y, Stroke::new(1.0_f32, LINE));
 }
 
 pub fn icon_button(ui: &mut Ui, ico: &str, tip: &str, enabled: bool) -> Response {

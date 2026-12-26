@@ -21,7 +21,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow};
 
 /// Pencere çerçevesi hariç, yakalanan görüntü içindeki istemci alanı.
 fn client_crop(hwnd: HWND, content: (i32, i32)) -> RECT {
@@ -48,6 +48,18 @@ fn client_crop(hwnd: HWND, content: (i32, i32)) -> RECT {
         }
         // Tek sayılı boyutta (ör. 1081) ölçekleyip bulanıklaştırmak yerine bir pikseli at
         RECT { right: r.right - (r.right - r.left) % 2, bottom: r.bottom - (r.bottom - r.top) % 2, ..r }
+    }
+}
+
+/// Oyundan başka bir programa geçildi mi
+fn behind(t: &Target) -> bool {
+    unsafe {
+        let f = GetForegroundWindow();
+        let mut pid = 0;
+        t.hwnd != 0 && f.0 as isize != t.hwnd && {
+            GetWindowThreadProcessId(f, Some(&mut pid));
+            pid != t.pid
+        }
     }
 }
 
@@ -128,7 +140,12 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                     err?;
                 }
 
-                while let Ok(f) = pool.TryGetNextFrame() {
+                if t.hwnd != 0 && tick % 30 == 0 && !IsWindow(Some(hwnd)).as_bool() {
+                    return Ok(());
+                }
+                // Oyun arkadayken son görüntüsü bekler; küçülen ya da kararan pencere kayda girmez
+                let away = last.is_some() && behind(t);
+                while let Some(f) = (!away).then(|| pool.TryGetNextFrame().ok()).flatten() {
                     let a: IDirect3DDxgiInterfaceAccess = f.Surface().ctx("kare")?.cast().ctx("kare")?;
                     let tex: ID3D11Texture2D = a.GetInterface().ctx("kare")?;
                     if let Some((old, _)) = last.replace((f, tex)) {
@@ -138,16 +155,15 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                 let Some((f, tex)) = &last else { continue };
 
                 let cs = f.ContentSize().ctx("kare")?;
-                if tick % 30 == 0 {
+                if away {
+                    mismatch = 0;
+                } else if tick % 30 == 0 {
                     crop = client_crop(hwnd, (cs.Width, cs.Height));
                     let min = t.hwnd != 0 && IsIconic(hwnd).as_bool();
                     let want = output_size((crop.right - crop.left, crop.bottom - crop.top), cfg.height);
                     mismatch = if want != out && !min { mismatch + 1 } else { 0 };
                     if mismatch * 30 > cfg.fps as i64 * 2 {
                         stats.restart.store(true, Release);
-                    }
-                    if t.hwnd != 0 && !IsWindow(Some(hwnd)).as_bool() {
-                        return Ok(());
                     }
                 }
 

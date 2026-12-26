@@ -4,6 +4,7 @@ use super::editor::{Editor, Exit};
 use super::library::{Clip, Library};
 use super::meta::MetaStore;
 use super::mic::MicTest;
+use super::montage::Montage;
 use super::theme::*;
 use crate::config::Config;
 use crate::daemon::detect::Window as Proc;
@@ -85,6 +86,9 @@ pub struct App {
     pub drafts: HashMap<PathBuf, Edit>,
     /// Montaj için seçilen klipler, sırasıyla; `None`: seçim kapalı
     pub picked: Option<Vec<PathBuf>>,
+    /// Son montaj; ekranı kapansa da sahneleri durur
+    pub montage: Option<Montage>,
+    pub montage_open: bool,
     pub fullscreen: bool,
     pub natives: HashMap<u64, ID3D11ShaderResourceView>,
     pub dialog: Option<Dialog>,
@@ -151,6 +155,8 @@ impl App {
             editor: None,
             drafts: HashMap::new(),
             picked: None,
+            montage: None,
+            montage_open: false,
             fullscreen: false,
             natives: HashMap::new(),
             dialog: None,
@@ -356,9 +362,8 @@ impl App {
         if let Some((w, p)) = self.picker.as_ref().and_then(|(w, r)| r.try_recv().ok().map(|p| (*w, p))) {
             self.picker = None;
             if w == Pick::Music {
-                if let (Some(Dialog::Montage(m)), Some(p)) = (&mut self.dialog, p) {
-                    m.file = Some(p);
-                    m.music = 3;
+                if let (Some(m), Some(p)) = (&mut self.montage, p) {
+                    m.set_music(p);
                 }
             } else if w == Pick::Image {
                 if let (Some(e), Some(p)) = (&mut self.editor, p) {
@@ -387,7 +392,7 @@ impl App {
 
     pub fn ui(&mut self, ctx: &Context) {
         self.poll();
-        if self.page != Page::Mic || self.editor.is_some() {
+        if self.page != Page::Mic || self.editor.is_some() || self.montage_open {
             self.mic = None;
         }
         if let Some(mut e) = self.editor.take() {
@@ -408,6 +413,8 @@ impl App {
             } else {
                 self.editor = Some(e);
             }
+        } else if self.montage_open {
+            self.montage_ui(ctx);
         } else {
             SidePanel::left("nav").exact_width(92.0).resizable(false).show_separator_line(false).frame(Frame::NONE.fill(SIDE).inner_margin(Margin::symmetric(10, 16))).show(ctx, |ui| self.nav(ui));
             CentralPanel::default().frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 28, right: 16, top: 22, bottom: 0 })).show(ctx, |ui| {
@@ -506,11 +513,10 @@ impl App {
                     text.push('…');
                 }
                 let r = chip(ui, &text, here);
-                Popup::menu(&r).show(|ui| {
-                    ui.set_min_width(220.0);
+                menu(Popup::menu(&r), 240.0, |ui| {
                     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for (g, n) in rest {
-                            if ui.selectable_label(self.filter == *g, format!("{g}  ({n})")).clicked() {
+                            if menu_item(ui, if self.filter == *g { ic::CHECK } else { "" }, &format!("{g}  ({n})"), None, true) {
                                 pick = Some((g.clone(), false));
                                 ui.close();
                             }
