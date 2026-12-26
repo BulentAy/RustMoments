@@ -354,6 +354,12 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Kaydırıcının yanındaki değer. Yeri sabittir: yazı uzayıp kısalınca kaydırıcı farenin altından kaymasın.
+pub fn amount(ui: &mut Ui, text: String, width: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, text, FontId::new(14.0, semi()), TEXT);
+}
+
 /// Kaydırıcı. Çift tık `reset` değerine döner.
 pub fn slider(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, reset: f32, width: f32, color: Color32) -> Response {
     let (r, mut resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());

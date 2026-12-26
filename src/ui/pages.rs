@@ -343,12 +343,10 @@ impl App {
                 row(ui, "Ne yakalansın", "Oyun modunda, oyun yokken ekran kartı hiç kullanılmaz", |ui| segmented(ui, &mut self.cfg.mode, &[(CaptureMode::Desktop, "Tüm ekran"), (CaptureMode::Game, "Oyunlar (otomatik)")]));
                 ui.separator();
                 row(ui, "Klip süresi", "Kısayola basınca geriye dönük kaydedilen süre", |ui| {
-                    ui.label(strong(fmt_len(self.cfg.clip_seconds), 14.0));
-                    let mut v = (self.cfg.clip_seconds as f32).ln();
-                    if slider(ui, &mut v, 10f32.ln()..=600f32.ln(), 30f32.ln(), 240.0, ACCENT).changed() {
-                        let s = v.exp();
-                        let step = if s < 60.0 { 5.0 } else if s < 180.0 { 15.0 } else { 30.0 };
-                        self.cfg.clip_seconds = ((s / step).round() * step).clamp(10.0, 600.0) as u32;
+                    amount(ui, fmt_len(self.cfg.clip_seconds), 96.0);
+                    let mut v = len_to_step(self.cfg.clip_seconds);
+                    if slider(ui, &mut v, 0.0..=LEN_STEPS, len_to_step(30), 300.0, ACCENT).changed() {
+                        self.cfg.clip_seconds = step_to_len(v);
                     }
                 });
                 ui.separator();
@@ -379,7 +377,7 @@ impl App {
                 row(ui, "Kare hızı", "", |ui| segmented(ui, &mut self.cfg.fps, &[(120, "120"), (60, "60"), (30, "30")]));
                 row(ui, "Biçim", "HEVC aynı kalitede daha az yer kaplar", |ui| segmented(ui, &mut self.cfg.codec, &[(Codec::Hevc, "HEVC"), (Codec::H264, "H.264")]));
                 row(ui, "Bit hızı", "", |ui| {
-                    ui.label(strong(format!("{} Mbps", self.cfg.bitrate_mbps), 14.0));
+                    amount(ui, format!("{} Mbps", self.cfg.bitrate_mbps), 72.0);
                     let mut v = self.cfg.bitrate_mbps as f32;
                     if slider(ui, &mut v, 5.0..=80.0, 20.0, 240.0, ACCENT).changed() {
                         self.cfg.bitrate_mbps = v.round() as u32;
@@ -473,7 +471,7 @@ impl App {
                     });
                 });
                 row(ui, "Ses düzeyi", "", |ui| {
-                    ui.label(strong(format!("{:+.0} dB", self.cfg.mic.gain_db), 14.0));
+                    amount(ui, format!("{:+.0} dB", self.cfg.mic.gain_db), 72.0);
                     slider(ui, &mut self.cfg.mic.gain_db, -20.0..=20.0, 0.0, 240.0, ACCENT);
                 });
                 let (a, b) = self.mic.as_ref().map(|m| m.levels()).unwrap_or_default();
@@ -520,7 +518,7 @@ impl App {
                 row(ui, "Yapay zekâ ile gürültü engelleme", "Klavye, fan ve oda gürültüsünü konuşmadan ayırır", |ui| toggle(ui, &mut m.ai_nr));
                 if m.ai_nr {
                     row(ui, "Güç", "", |ui| {
-                        ui.label(strong(format!("%{:.0}", m.ai_strength * 100.0), 14.0));
+                        amount(ui, format!("%{:.0}", m.ai_strength * 100.0), 72.0);
                         slider(ui, &mut m.ai_strength, 0.0..=1.0, 0.7, 240.0, ACCENT);
                     });
                 }
@@ -529,7 +527,7 @@ impl App {
                     row(ui, "Gürültü kapısı", if m.ai_nr { "Yapay zekâ açıkken gerekmez" } else { "Eşiğin altındaki sesleri tamamen keser" }, |ui| {
                         toggle(ui, &mut m.gate);
                         if m.gate && !m.ai_nr {
-                            ui.label(strong(format!("{:.0} dB", m.gate_db), 14.0));
+                            amount(ui, format!("{:.0} dB", m.gate_db), 72.0);
                             slider(ui, &mut m.gate_db, -60.0..=-10.0, -45.0, 200.0, ACCENT);
                         }
                     });
@@ -541,7 +539,7 @@ impl App {
                 row(ui, "Kompresör", "Bağırma ile fısıltı arasındaki farkı azaltır", |ui| {
                     toggle(ui, &mut m.comp);
                     if m.comp {
-                        ui.label(strong(format!("%{:.0}", m.comp_amount * 100.0), 14.0));
+                        amount(ui, format!("%{:.0}", m.comp_amount * 100.0), 72.0);
                         slider(ui, &mut m.comp_amount, 0.0..=1.0, 0.35, 200.0, ACCENT);
                     }
                 });
@@ -673,7 +671,7 @@ fn speaker(ui: &mut Ui, title: &str, desc: &str, auto: &str, (on, device, volume
         });
     });
     row(ui, "Ses düzeyi", "", |ui| {
-        ui.label(strong(format!("%{:.0}", *volume * 100.0), 14.0));
+        amount(ui, format!("%{:.0}", *volume * 100.0), 72.0);
         slider(ui, volume, 0.0..=1.5, 1.0, 240.0, color);
     });
     if let Some(l) = level {
@@ -688,6 +686,20 @@ fn speaker(ui: &mut Ui, title: &str, desc: &str, auto: &str, (on, device, volume
 
 fn file(p: &str) -> String {
     Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.into())
+}
+
+/// Klip süresi kaydırıcısının durakları eşit aralıklıdır: 1 dk'ya kadar 5'er, 3 dk'ya kadar 15'er, 10 dk'ya kadar 30'ar saniye
+const LEN_STEPS: f32 = 32.0;
+fn step_to_len(k: f32) -> u32 {
+    match k.round().clamp(0.0, LEN_STEPS) as u32 {
+        k @ 0..=10 => 10 + k * 5,
+        k @ 11..=18 => 60 + (k - 10) * 15,
+        k => 180 + (k - 18) * 30,
+    }
+}
+fn len_to_step(s: u32) -> f32 {
+    let s = s.clamp(10, 600) as f32;
+    if s <= 60.0 { (s - 10.0) / 5.0 } else if s <= 180.0 { 10.0 + (s - 60.0) / 15.0 } else { 18.0 + (s - 180.0) / 30.0 }
 }
 
 fn fmt_len(s: u32) -> String {
@@ -792,4 +804,16 @@ fn key_vk(k: Key) -> Option<u32> {
         Key::ArrowDown => 0x28,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clip_length_steps() {
+        let v: Vec<u32> = (0..=LEN_STEPS as u32).map(|k| step_to_len(k as f32)).collect();
+        assert_eq!((v[0], v[10], v[18], v[32]), (10, 60, 180, 600));
+        assert!(v.windows(2).all(|w| (5..=30).contains(&(w[1] - w[0]))));
+        assert!(v.iter().enumerate().all(|(k, &s)| len_to_step(s) == k as f32));
+    }
 }
