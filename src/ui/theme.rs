@@ -9,7 +9,7 @@ use std::time::Instant;
 pub const BG: Color32 = Color32::from_rgb(49, 51, 56);
 pub const SIDE: Color32 = Color32::from_rgb(35, 36, 40);
 pub const PANEL: Color32 = Color32::from_rgb(43, 45, 49);
-pub const LANE: Color32 = Color32::from_rgb(37, 41, 49);
+pub const LANE: Color32 = INPUT;
 pub const CARD: Color32 = Color32::from_rgb(43, 45, 49);
 pub const CARD_HI: Color32 = Color32::from_rgb(64, 66, 73);
 pub const LINE: Color32 = Color32::from_rgb(63, 65, 72);
@@ -24,10 +24,10 @@ pub const RED: Color32 = Color32::from_rgb(237, 66, 69);
 /// Favori yıldızı
 pub const GOLD: Color32 = Color32::from_rgb(236, 196, 96);
 /// Klip şeridinin çerçevesi ve tutamakları
-pub const TRIM: Color32 = Color32::from_rgb(70, 202, 174);
-pub const SES: Color32 = Color32::from_rgb(74, 222, 190);
-pub const SOHBET: Color32 = Color32::from_rgb(74, 182, 250);
-pub const MIK: Color32 = Color32::from_rgb(242, 162, 66);
+pub const TRIM: Color32 = Color32::from_rgb(104, 117, 255);
+pub const SES: Color32 = Color32::from_rgb(76, 141, 255);
+pub const SOHBET: Color32 = Color32::from_rgb(62, 190, 134);
+pub const MIK: Color32 = Color32::from_rgb(245, 160, 65);
 
 /// Kanal rengi
 pub fn track_color(name: &str, i: usize) -> Color32 {
@@ -39,15 +39,17 @@ pub fn track_color(name: &str, i: usize) -> Color32 {
     }
 }
 
-/// Şeridin korunan kısmı: dalganın renginin koyu, mat tonu
-pub fn lane_fill(p: &Painter, r: Rect, c: Color32, strength: f32) {
-    let f = match c {
-        SES => Color32::from_rgb(50, 142, 126),
-        SOHBET => Color32::from_rgb(54, 118, 162),
-        MIK => Color32::from_rgb(154, 110, 50),
-        _ => LANE.lerp_to_gamma(c, 0.5),
-    };
-    p.rect_filled(r, 4, LANE.lerp_to_gamma(f, strength));
+/// Zaman çizelgesindeki kutuların köşe yarıçapı
+pub const LANE_R: u8 = 12;
+
+/// Kanalın simgesi
+pub fn track_icon(name: &str) -> &'static str {
+    match name {
+        "Ses" => ic::GAME,
+        "Sohbet" => ic::CHAT,
+        "Mikrofon" => ic::MIC,
+        _ => ic::VOLUME,
+    }
 }
 
 /// Windows'ta "Animasyon efektleri" kapatılmışsa her şey anında değişir.
@@ -180,6 +182,7 @@ pub mod ic {
     pub const CAPTURE: &str = "\u{E714}";
     pub const MIC: &str = "\u{E720}";
     pub const GAME: &str = "\u{E7FC}";
+    pub const CHAT: &str = "\u{E8BD}";
     pub const SHARE: &str = "\u{E72D}";
     pub const CUT: &str = "\u{E8C6}";
     pub const UNDO: &str = "\u{E7A7}";

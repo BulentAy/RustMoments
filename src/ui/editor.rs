@@ -763,7 +763,7 @@ impl Editor {
         }
 
         // Klip şeridi: korunmayan kısım taranır
-        p.rect_filled(video, 4, LANE);
+        p.rect_filled(video, 6, LANE);
         let q = p.with_clip_rect(video.intersect(p.clip_rect()));
         let mut d = video.left() - video.height();
         while d < video.right() {
@@ -773,18 +773,18 @@ impl Editor {
         for (i, s) in self.edit.segments.iter().enumerate() {
             let r = Rect::from_x_y_ranges(x(s.0)..=x(s.1), video.y_range());
             let on = hot(ui.ctx(), ui.id().with(("bolum", i)), i == self.seg && self.text.is_none(), 0.18);
-            let c = LANE.lerp_to_gamma(TRIM, 0.4 + 0.6 * on);
+            let c = LANE.lerp_to_gamma(TRIM, 0.65 + 0.35 * on);
             // Birden çok bölüm varken seçili olan parlak durur
-            p.rect_filled(r, 4, LANE.lerp_to_gamma(TRIM, 0.06 + 0.08 * on));
-            p.rect_stroke(r, 4, Stroke::new(1.5_f32, c), StrokeKind::Inside);
+            p.rect_filled(r, 6, CARD_HI.lerp_to_gamma(TRIM, 0.05 + 0.1 * on));
+            p.rect_stroke(r, 6, Stroke::new(1.5_f32, c), StrokeKind::Inside);
             let m = resp.hover_pos().filter(|m| video.expand2(vec2(4.0, 0.0)).contains(*m));
             for (left, hx) in [(true, r.left()), (false, r.right())] {
                 let held = self.drag == Some(if left { Drag::SegStart(i) } else { Drag::SegEnd(i) });
                 let near = held || self.drag.is_none() && m.is_some_and(|m| (m.x - hx).abs() < 13.0);
                 let g = hot(ui.ctx(), ui.id().with(("tutamak", i, left)), near, 0.14);
-                let w = 7.0 + 4.0 * g;
+                let w = 9.0 + 3.0 * g;
                 let x0 = if left { hx } else { hx - w };
-                p.rect_filled(Rect::from_min_size(pos2(x0, r.top()), vec2(w, r.height())), if left { CornerRadius { nw: 4, sw: 4, ne: 2, se: 2 } } else { CornerRadius { ne: 4, se: 4, nw: 2, sw: 2 } }, c.lerp_to_gamma(Color32::WHITE, 0.3 * g));
+                p.rect_filled(Rect::from_min_size(pos2(x0, r.top()), vec2(w, r.height())), if left { CornerRadius { nw: 6, sw: 6, ne: 2, se: 2 } } else { CornerRadius { ne: 6, se: 6, nw: 2, sw: 2 } }, c.lerp_to_gamma(Color32::WHITE, 0.3 * g));
                 p.vline(x0 + w / 2.0, Rangef::new(r.center().y - 6.0, r.center().y + 6.0), Stroke::new(1.6_f32, SIDE));
             }
         }
@@ -795,7 +795,7 @@ impl Editor {
             // Dalga hazır olunca ortadan açılır; susturunca solar
             let (grow, quiet) = (hot(ui.ctx(), ui.id().with(("dalga", &self.path, i)), self.waves.contains_key(&a.index), 0.5), hot(ui.ctx(), ui.id().with(("sus", i)), a.muted, 0.2));
             let c = track_color(&a.name, i).gamma_multiply(1.0 - 0.65 * quiet);
-            p.rect_filled(l, 4, LANE);
+            p.rect_filled(l, LANE_R, LANE);
             let hs: Vec<f32> = self.waves.get(&a.index).filter(|w| !w.is_empty()).map_or(vec![], |w| {
                 let at = |k: f32| (time(l.left() + k * WAVE_STEP) / dur * w.len() as f64).clamp(0.0, (w.len() - 1) as f64);
                 let g = lerp(a.volume..=0.15, quiet);
@@ -834,10 +834,10 @@ impl Editor {
                 }
                 p.add(m);
             };
-            wave(&p, l.left(), l.right(), c.gamma_multiply(0.7));
+            wave(&p, l.left(), l.right(), c.gamma_multiply(0.28));
             for s in &self.edit.segments {
                 let r = Rect::from_x_y_ranges(x(s.0)..=x(s.1), l.y_range());
-                lane_fill(&p, r, track_color(&a.name, i), 1.0 - 0.7 * quiet);
+                p.rect_filled(r, LANE_R, LANE.lerp_to_gamma(track_color(&a.name, i), 0.13 * (1.0 - 0.7 * quiet)));
                 wave(&p.with_clip_rect(r.intersect(p.clip_rect())), r.left(), r.right(), c);
             }
         }
@@ -845,10 +845,10 @@ impl Editor {
         // Metin kanalları
         for (i, t) in self.edit.texts.iter().enumerate() {
             let l = lane(tracks + i);
-            p.rect_filled(l, 4, LANE);
+            p.rect_filled(l, LANE_R, LANE);
             let r = Rect::from_x_y_ranges(x(t.start)..=x(t.end), l.y_range());
             let on = hot(ui.ctx(), ui.id().with(("yazi-sec", i)), self.text == Some(i), 0.18);
-            lane_fill(&p, r, TEXT_COL, 0.7 + 0.3 * on);
+            p.rect_filled(r, LANE_R, LANE.lerp_to_gamma(TEXT_COL, 0.35 + 0.2 * on));
             p.with_clip_rect(r.intersect(p.clip_rect())).text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, t.text.replace('\n', " "), FontId::new(12.5, semi()), TEXT);
             for e in [r.left() + 4.0, r.right() - 4.0] {
                 p.vline(e, Rangef::new(r.top() + 12.0, r.bottom() - 12.0), Stroke::new(2.0_f32, TEXT.gamma_multiply(0.7)));
@@ -965,14 +965,16 @@ impl Editor {
         let pos = self.player.pos();
         pt.text(all.min + vec2(2.0, 1.0), Align2::LEFT_TOP, format!("{}.{:02} / {}", fmt_time(pos), (pos.fract() * 100.0) as u32, fmt_time(dur)), FontId::proportional(13.0), TEXT);
         let side = |r: Rect| Rect::from_x_y_ranges(all.left()..=tl.left() - 14.0, r.y_range());
-        let title = |r: Rect, t: &str, c: Color32| {
-            pt.rect_filled(r, 8, BG);
-            pt.with_clip_rect(r.shrink(4.0)).text(r.min + vec2(10.0, if r.height() > CLIP_H { 13.0 } else { r.height() / 2.0 }), Align2::LEFT_CENTER, t, FontId::new(13.0, semi()), c);
+        let title = |r: Rect, i: &str, t: &str, c: Color32| {
+            pt.rect_filled(r, LANE_R.min((r.height() / 3.0) as u8), BG);
+            let y = if r.height() > CLIP_H { 13.0 } else { r.height() / 2.0 };
+            pt.text(r.min + vec2(16.0, y), Align2::CENTER_CENTER, i, FontId::new(13.5, icons()), c);
+            pt.with_clip_rect(r.shrink(4.0)).text(r.min + vec2(29.0, y), Align2::LEFT_CENTER, t, FontId::new(13.0, semi()), TEXT);
         };
-        title(side(video), "Klip", TEXT);
+        title(side(video), ic::CLIPS, "Klip", TRIM);
         for (i, a) in self.edit.audio.iter_mut().enumerate() {
             let (r, c) = (side(lane(i)), track_color(&a.name, i));
-            title(r, &a.name, c);
+            title(r, track_icon(&a.name), &a.name, c);
             let row = Rect::from_min_max(pos2(r.left() + 5.0, r.top() + 22.0), r.max - vec2(4.0, 2.0));
             enter(ui, row, Layout::left_to_right(Align::Center), |ui| {
                 ui.push_id(("ses", i), |ui| {
@@ -990,7 +992,7 @@ impl Editor {
             });
         }
         for i in 0..texts {
-            title(side(lane(tracks + i)), "Metin", TEXT_COL);
+            title(side(lane(tracks + i)), ic::TYPE, "Metin", TEXT_COL);
         }
     }
 }
