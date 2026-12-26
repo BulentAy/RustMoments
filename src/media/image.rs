@@ -115,7 +115,7 @@ impl Grabber {
             self.conv = Some(Converter::new(&self.gpu, ins, DXGI_FORMAT_NV12, self.size, DXGI_FORMAT_B8G8R8A8_UNORM)?);
         }
         let (w, h) = (self.rd.info.width, self.rd.info.height);
-        self.conv.as_mut().unwrap().blt(&f.tex, f.sub, &self.rt, 0, RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }, fit((w, h), self.size))?;
+        self.conv.as_mut().unwrap().blt(&f.tex, f.sub, &self.rt, 0, self.rd.area(RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }), fit((w, h), self.size))?;
         let (w, h, bgra) = self.gpu.read_bgra(&self.rt)?;
         Ok(Image { w, h, bgra })
     }

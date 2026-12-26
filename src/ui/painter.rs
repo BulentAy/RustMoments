@@ -1,13 +1,12 @@
 //! egui için küçük D3D11 çizici. Video önizleme dokuları aynı aygıttan kopyasız gösterilir.
-use crate::engine::gpu::Gpu;
+use crate::engine::gpu::{bytes, compile, srv, Gpu};
 use crate::util::{Ctx, Res};
 use egui::epaint::{ImageData, Primitive, Vertex};
 use egui::{TextureId, TexturesDelta};
 use std::collections::HashMap;
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -43,23 +42,6 @@ pub struct Painter {
     pub shot: Option<std::path::PathBuf>,
 }
 
-fn compile(entry: PCSTR, target: PCSTR) -> Res<ID3DBlob> {
-    unsafe {
-        let mut b = None;
-        D3DCompile(HLSL.as_ptr() as _, HLSL.len(), PCSTR::null(), None, None, entry, target, 0, 0, &mut b, None).ctx("gölgelendirici")?;
-        Ok(b.unwrap())
-    }
-}
-unsafe fn bytes(b: &ID3DBlob) -> &[u8] {
-    std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())
-}
-
-pub fn srv(gpu: &Gpu, t: &ID3D11Texture2D) -> Res<ID3D11ShaderResourceView> {
-    let mut v = None;
-    unsafe { gpu.dev.CreateShaderResourceView(t, None, Some(&mut v)).ctx("doku")? };
-    Ok(v.unwrap())
-}
-
 impl Painter {
     pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32) -> Res<Self> {
         unsafe {
@@ -85,7 +67,7 @@ impl Painter {
                 )
                 .ctx("pencere yüzeyi")?;
             let _ = f.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-            let (vb, pb) = (compile(s!("vs"), s!("vs_4_0"))?, compile(s!("ps"), s!("ps_4_0"))?);
+            let (vb, pb) = (compile(HLSL, s!("vs"), s!("vs_4_0"))?, compile(HLSL, s!("ps"), s!("ps_4_0"))?);
             let (mut vs, mut ps, mut il, mut blend, mut raster, mut sampler, mut cb) = (None, None, None, None, None, None, None);
             d.CreateVertexShader(bytes(&vb), None, Some(&mut vs)).ctx("vs")?;
             d.CreatePixelShader(bytes(&pb), None, Some(&mut ps)).ctx("ps")?;

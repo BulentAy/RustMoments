@@ -1,9 +1,10 @@
 //! D3D11 aygıtı ve GPU üzerinde renk dönüşümü / ölçekleme (video işlemci).
 use crate::util::{Ctx, Res};
 use std::mem::ManuallyDrop;
-use windows::core::Interface;
+use windows::core::{Interface, PCSTR};
 use windows::Win32::Foundation::{HMODULE, LUID, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -217,4 +218,22 @@ pub fn fit(src: (u32, u32), out: (u32, u32)) -> RECT {
     let h = if out.1 as i32 - h <= 2 { out.1 as i32 } else { h };
     let (x, y) = ((out.0 as i32 - w) / 2, (out.1 as i32 - h) / 2);
     RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Res<ID3DBlob> {
+    unsafe {
+        let (mut b, mut err) = (None, None);
+        let r = D3DCompile(src.as_ptr() as _, src.len(), PCSTR::null(), None, None, entry, target, 0, 0, &mut b, Some(&mut err));
+        r.map_err(|e| format!("gölgelendirici: {e} {}", err.map(|b: ID3DBlob| String::from_utf8_lossy(bytes(&b)).into_owned()).unwrap_or_default()))?;
+        Ok(b.unwrap())
+    }
+}
+pub unsafe fn bytes(b: &ID3DBlob) -> &[u8] {
+    std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())
+}
+
+pub fn srv(gpu: &Gpu, t: &ID3D11Texture2D) -> Res<ID3D11ShaderResourceView> {
+    let mut v = None;
+    unsafe { gpu.dev.CreateShaderResourceView(t, None, Some(&mut v)).ctx("doku")? };
+    Ok(v.unwrap())
 }

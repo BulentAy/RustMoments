@@ -1,5 +1,5 @@
 //! Editör önizlemesi: GPU'da çözme, sesle eşzamanlı oynatma, kesilen bölümleri atlama.
-use super::painter::srv;
+use crate::engine::gpu::srv;
 use crate::engine::gpu::{Converter, Gpu};
 use crate::engine::render::Renderer;
 use crate::media::decode::{AudioReader, Frame, VideoReader};
@@ -173,7 +173,7 @@ impl Worker {
         }
         let (w, h) = (self.rd.info.width as i32, self.rd.info.height as i32);
         let dst = RECT { left: 0, top: 0, right: self.size.0 as i32, bottom: self.size.1 as i32 };
-        self.conv.as_mut().unwrap().blt(&f.tex, f.sub, &self.tex, 0, RECT { left: 0, top: 0, right: w, bottom: h }, dst)
+        self.conv.as_mut().unwrap().blt(&f.tex, f.sub, &self.tex, 0, self.rd.area(RECT { left: 0, top: 0, right: w, bottom: h }), dst)
     }
 
     fn next(&mut self) -> Res<Option<Frame>> {

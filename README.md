@@ -12,6 +12,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 - **Son anları klip yapar.** Kısayola basınca son 10 saniye ile 10 dakika arası kaydedilir. Uzun kayıt için ayrı bir tuş var.
 - **Sesleri ayrı tutar.** Oyun sesi, sohbet (Discord, TeamSpeak, Mumble) ve mikrofon ayrı kanallardadır. Kayıttan sonra her birini kısabilir ya da kapatabilirsin.
 - **Klibi düzenler.** Kırpma, bölme, aradan parça silme, yazı ekleme ve 9:16 gibi tuval boyutları. Göstermek istemediğin yerleri resimle ya da düz renk kutuyla kapatabilirsin. Asıl dosya değişmez.
+- **Montaj yapar.** Klipler sayfasında **Montaj**'a basıp klipleri seç. En hareketli anlar müziğin vuruşlarına oturur; hızlanma, ağır çekim ve geçişler kendiliğinden eklenir. Müzik hazır gelir ya da kendi dosyanı seçersin.
 - **Discord'da paylaşır.** Klibi istediğin boyuta küçültüp panoya koyar ya da eklediğin kanala doğrudan gönderir.
 - **Klipleri düzenli tutar.** Oyuna göre süzme, arama, favoriler. Kesilen klipler ve son izlenen klip listede belli olur.
 - **Mikrofonu temizler.** Gürültü azaltma ve ses ayarları içinde gelir.
@@ -43,6 +44,7 @@ Arka plan servisi oyun yokken kendiliğinden, pencere ise "Yeniden başlat" deyi
 | --- | --- | --- |
 | Oyunda | Alt + F10 (değiştirilebilir) | Son saniyeleri klip olarak kaydeder |
 | Oyunda | Alt + F9 (değiştirilebilir) | Elle kaydı başlatır / durdurur |
+| Klip listesinde | Ctrl + tık | Klibi montaj için seçer |
 | Klip listesinde | Orta tuş | Fareyle kaydırır; yeniden basınca durur |
 | Klipte | Esc | Klibi kapatır |
 | Klipte | Page Up / Page Down | Önceki / sonraki klip |

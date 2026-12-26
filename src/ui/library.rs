@@ -7,8 +7,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::SystemTime;
-use windows::core::HSTRING;
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 #[derive(Clone, Debug)]
@@ -31,12 +29,8 @@ pub struct Library {
     pub clips: Vec<Clip>,
     /// Oyunlar ve klip sayıları, çoktan aza
     pub games: Vec<(String, usize)>,
-    /// Kliplerin toplam boyutu
-    pub bytes: u64,
-    /// Klip diskinin (boş, toplam) alanı
-    pub disk: (u64, u64),
     pub loading: bool,
-    rx: Option<Receiver<(Vec<Clip>, (u64, u64))>>,
+    rx: Option<Receiver<Vec<Clip>>>,
     thumbs: HashMap<PathBuf, Thumb>,
     want: Sender<(PathBuf, f64, Option<f64>)>,
     got: Receiver<(PathBuf, Option<ColorImage>)>,
@@ -111,7 +105,7 @@ impl Library {
                 c.request_repaint();
             }
         });
-        Self { clips: vec![], games: vec![], bytes: 0, disk: (0, 0), loading: false, rx: None, thumbs: HashMap::new(), want, got }
+        Self { clips: vec![], games: vec![], loading: false, rx: None, thumbs: HashMap::new(), want, got }
     }
 
     pub fn refresh(&mut self, ctx: &egui::Context, dir: &str) {
@@ -120,10 +114,7 @@ impl Library {
         self.loading = true;
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let v = scan(&d);
-            let mut disk = (0, 0);
-            let _ = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(d.as_path()), Some(&mut disk.0), Some(&mut disk.1), None) };
-            let _ = tx.send((v, disk));
+            let _ = tx.send(scan(&d));
             c.request_repaint();
         });
     }
@@ -131,7 +122,7 @@ impl Library {
     /// Liste yenilendiyse `true`
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
         let mut fresh = false;
-        if let Some((v, disk)) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(v) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.games.clear();
             for c in &v {
                 match self.games.iter_mut().find(|g| g.0 == c.game) {
@@ -140,7 +131,6 @@ impl Library {
                 }
             }
             self.games.sort_by(|a, b| b.1.cmp(&a.1));
-            (self.bytes, self.disk) = (v.iter().map(|c| c.size).sum(), disk);
             self.clips = v;
             fresh = true;
             self.loading = false;

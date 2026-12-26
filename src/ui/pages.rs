@@ -98,8 +98,7 @@ impl App {
     pub fn clips_page(&mut self, ui: &mut Ui) {
         appear(ui, 0.0, |ui| {
             ui.horizontal(|ui| {
-                let title = if !self.filter.is_empty() { &self.filter } else if self.fav_only { "Favoriler" } else { "Klipler" };
-                ui.label(strong(title, 26.0));
+                ui.label(strong("Klipler", 26.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
                     if icon_button(ui, ic::FOLDER, "Klasörü aç", true).clicked() {
@@ -115,6 +114,10 @@ impl App {
                             ui.selectable_value(&mut self.sort, i, *t);
                         }
                     });
+                    let on = self.picked.is_some();
+                    if button(ui, ic::FILM, "Montaj", on.then_some(ACCENT), !self.lib.clips.is_empty()).on_hover_text("Klipleri seç, tek bir videoda birleşsinler").clicked() {
+                        self.picked = if on { None } else { Some(vec![]) };
+                    }
                     let r = ui.add(TextEdit::singleline(&mut self.search).hint_text("Klip ara").desired_width(200.0).margin(Margin { left: 34, right: 10, top: 9, bottom: 9 }));
                     ui.painter().text(r.rect.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, ic::SEARCH, FontId::new(13.0, icons()), if r.has_focus() { TEXT } else { DIM });
                 });
@@ -122,7 +125,9 @@ impl App {
         });
         ui.add_space(4.0);
         appear(ui, 0.03, |ui| self.status_bar(ui));
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        appear(ui, 0.05, |ui| self.filters(ui));
+        ui.add_space(4.0);
         let list = self.visible();
         if list.is_empty() {
             self.empty(ui);
@@ -147,6 +152,7 @@ impl App {
                     for (col, &n) in list.iter().skip(r * cols).take(cols).enumerate() {
                         let c = &self.lib.clips[n].clone();
                         let (rect, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
+                        let resp = sure(resp);
                         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &c.name));
                         let ctx = ui.ctx().clone();
                         let id = Id::new(("klip", &c.path));
@@ -202,10 +208,22 @@ impl App {
                                 }
                             }
                             p.galley(tag + vec2(7.0 + ico, 3.0), g, TEXT);
+                            if let Some(v) = &self.picked {
+                                // Seçim sırası; seçilmemiş kartta boş halka
+                                let n = v.iter().position(|x| *x == c.path);
+                                let k = hot(&ctx, id.with("secili"), n.is_some(), 0.16);
+                                p.rect_filled(img, cr, ACCENT.gamma_multiply(0.22 * k));
+                                p.rect_stroke(rect, 14, Stroke::new(3.0 * k, ACCENT), StrokeKind::Inside);
+                                let at = img.right_top() + vec2(-24.0, 24.0);
+                                p.circle(at, 14.0, Color32::from_black_alpha(150).lerp_to_gamma(ACCENT, k), Stroke::new(2.0_f32, Color32::WHITE));
+                                if let Some(n) = n {
+                                    p.text(at, Align2::CENTER_CENTER, n + 1, FontId::new(14.0, semi()), TEXT);
+                                }
+                            }
                             if self.meta.fav(&c.path) {
                                 p.text(img.left_top() + vec2(20.0, 20.0), Align2::CENTER_CENTER, ic::STAR_ON, FontId::new(16.0, icons()), GOLD);
                             }
-                            if h > 0.0 {
+                            if h > 0.0 && self.picked.is_none() {
                                 let m = img.center();
                                 let q = 18.0 + 5.0 * h;
                                 p.circle_filled(m, q, Color32::from_black_alpha((150.0 * h) as u8));
@@ -214,7 +232,7 @@ impl App {
                             let clip = p.with_clip_rect(rect.shrink2(vec2(14.0, 0.0)).intersect(p.clip_rect()));
                             clip.text(pos2(rect.left() + 14.0, img.bottom() + 22.0), Align2::LEFT_CENTER, &c.name, FontId::new(14.0, semi()), TEXT);
                             clip.text(pos2(rect.left() + 14.0, img.bottom() + 45.0), Align2::LEFT_CENTER, format!("{} · {} · {}", c.game, ago(c.time), fmt_size(c.size)), FontId::proportional(12.5), DIM);
-                            if h > 0.0 {
+                            if h > 0.0 && self.picked.is_none() {
                                 let mut b = ui.new_child(UiBuilder::new().id_salt(&c.path).max_rect(Rect::from_min_size(img.min + vec2(10.0, 8.0), vec2(cw - 20.0, 38.0))).layout(Layout::right_to_left(Align::Center)));
                                 b.multiply_opacity(h);
                                 b.spacing_mut().item_spacing.x = 6.0;
@@ -235,6 +253,9 @@ impl App {
                             if ui.button("Discord'da paylaş").clicked() {
                                 self.share_clip(&c.path, c.dur);
                             }
+                            if ui.button(if self.picked.as_ref().is_some_and(|v| v.contains(&c.path)) { "Montajdan çıkar" } else { "Montaj için seç" }).clicked() {
+                                self.toggle_pick(&c.path);
+                            }
                             if ui.button("Yeniden adlandır").clicked() {
                                 self.dialog = Some(Dialog::Rename { path: c.path.clone(), name: c.name.clone() });
                             }
@@ -249,7 +270,9 @@ impl App {
                                 self.dialog = Some(Dialog::Delete(c.path.clone()));
                             }
                         });
-                        if resp.clicked() && self.dialog.is_none() {
+                        if resp.clicked() && self.dialog.is_none() && (self.picked.is_some() || ctx.input(|i| i.modifiers.command)) {
+                            self.toggle_pick(&c.path);
+                        } else if resp.clicked() && self.dialog.is_none() {
                             new_scene(&ctx);
                             self.open_editor(c);
                         }
@@ -258,6 +281,28 @@ impl App {
             }
         });
         middle_scroll(ui, &mut out);
+        self.pick_bar(ui.ctx(), ui.max_rect());
+    }
+
+    /// Montaj seçimi açıkken altta duran çubuk
+    fn pick_bar(&mut self, ctx: &Context, page: Rect) {
+        let Some(n) = self.picked.as_ref().map(Vec::len) else { return };
+        let (mut go, mut stop) = (false, self.dialog.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)));
+        Area::new(Id::new("montaj-cubugu")).order(Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(page.center_bottom() - vec2(0.0, 18.0)).show(ctx, |ui| {
+            Frame::NONE.fill(SIDE).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(14).inner_margin(Margin::symmetric(16, 10)).shadow(epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) }).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(strong(if n == 0 { "Montaja girecek klipleri tıkla".into() } else { format!("{n} klip seçildi") }, 14.5));
+                    ui.add_space(10.0);
+                    stop |= button(ui, "", "Vazgeç", None, true).clicked();
+                    go = button(ui, ic::FILM, "Montaj yap", Some(ACCENT), n > 0).clicked();
+                });
+            });
+        });
+        if go {
+            self.dialog = Some(Dialog::Montage(Default::default()));
+        } else if stop {
+            self.picked = None;
+        }
     }
 
     fn empty(&mut self, ui: &mut Ui) {

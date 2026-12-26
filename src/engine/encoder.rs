@@ -148,9 +148,13 @@ impl VideoEncoder {
                 set(&CODECAPI_AVEncCommonMaxBitRate, var_u32(c.bitrate / 2 * 3), "tepe bitrate");
                 set(&CODECAPI_AVEncMPVGOPSize, var_u32((c.fps / 2).max(12)), "GOP");
                 set(&CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0), "B-kare");
-                if !c.offline {
-                    // AMD'de kodlama biriminin yükünü üçte bir azaltır; 20 Mbps'de ölçülebilir kalite kaybı yok
+                // AMD'de kodlama biriminin yükünü üçte bir azaltır; 1080p60'ta 20 Mbps'de ölçülebilir kalite kaybı yok.
+                // Piksel başına az bit düşen dışa aktarmalarda kalite öncelikli kalır.
+                let rich = c.bitrate as f64 / (c.width as f64 * c.height as f64 * c.fps as f64) > 0.14;
+                if !c.offline || rich {
                     set(&CODECAPI_AVEncCommonQualityVsSpeed, var_u32(33), "hız");
+                }
+                if !c.offline {
                     set(&CODECAPI_AVLowLatencyMode, var_bool(true), "düşük gecikme");
                 }
             }

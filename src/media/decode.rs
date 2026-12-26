@@ -7,6 +7,7 @@ use crate::util::{Ctx, Res};
 use std::mem::ManuallyDrop;
 use std::path::Path;
 use windows::core::{Interface, GUID, HSTRING};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -36,6 +37,8 @@ pub struct VideoReader {
     r: IMFSourceReader,
     _mgr: IMFDXGIDeviceManager,
     pub info: Info,
+    /// Karelerin gerçek boyutu. Gerilmiş 4:3 oyunlarda dosyada yazan gösterim boyutundan dardır.
+    coded: (u32, u32),
 }
 unsafe impl Send for VideoReader {}
 
@@ -88,8 +91,20 @@ impl VideoReader {
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx("okuyucu")?;
             t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).ctx("okuyucu")?;
             r.SetCurrentMediaType(VIDEO, None, &t).ctx("video çözücü")?;
-            Ok(Self { r, _mgr: mgr, info })
+            let size = r.GetNativeMediaType(VIDEO, 0).and_then(|t| t.GetUINT64(&MF_MT_FRAME_SIZE)).unwrap_or(0);
+            let coded = if size >> 32 > 0 && size as u32 > 0 { ((size >> 32) as u32, size as u32) } else { (info.width, info.height) };
+            Ok(Self { r, _mgr: mgr, info, coded })
         }
+    }
+
+    /// Gösterim boyutundaki alanın karedeki karşılığı
+    pub fn area(&self, r: RECT) -> RECT {
+        let i = &self.info;
+        if self.coded == (i.width, i.height) {
+            return r;
+        }
+        let f = |v: i32, to: u32, of: u32| (v as f64 * to as f64 / of.max(1) as f64 / 2.0).round() as i32 * 2;
+        RECT { left: f(r.left, self.coded.0, i.width), top: f(r.top, self.coded.1, i.height), right: f(r.right, self.coded.0, i.width), bottom: f(r.bottom, self.coded.1, i.height) }
     }
 
     /// Önceki anahtar kareye konumlanır; istenen ana kadar `next` ile ilerlenir.
@@ -233,6 +248,12 @@ impl AudioReader {
             _ => Self::open_mf(p, n)?,
         };
         Ok(Self { src, buf: vec![], at: 0, eof: false })
+    }
+
+    /// Windows'un açabildiği herhangi bir ses ya da video dosyası (mp3, wav, m4a, flac…)
+    pub fn open_any(p: &Path) -> Res<Self> {
+        mf_startup();
+        Ok(Self { src: Self::open_mf(p, 0)?, buf: vec![], at: 0, eof: false })
     }
 
     fn open_mf(p: &Path, n: usize) -> Res<Source> {

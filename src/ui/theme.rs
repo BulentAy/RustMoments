@@ -42,13 +42,6 @@ pub fn track_color(name: &str, i: usize) -> Color32 {
 /// Zaman çizelgesindeki kutuların köşe yarıçapı
 pub const LANE_R: u8 = 12;
 
-/// Oyunun listedeki rengi; adı aynı kaldıkça değişmez
-pub fn game_color(name: &str) -> Color32 {
-    const C: [(u8, u8, u8); 8] = [(134, 146, 255), (244, 104, 104), (66, 200, 142), (245, 176, 65), (64, 190, 206), (232, 110, 176), (178, 130, 245), (150, 196, 80)];
-    let (r, g, b) = C[name.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % C.len()];
-    Color32::from_rgb(r, g, b)
-}
-
 /// Kanalın simgesi
 pub fn track_icon(name: &str) -> &'static str {
     match name {
@@ -216,6 +209,8 @@ pub mod ic {
     pub const SEARCH: &str = "\u{E721}";
     pub const TYPE: &str = "\u{E8D2}";
     pub const PICTURE: &str = "\u{E8B9}";
+    pub const FILM: &str = "\u{E8A9}";
+    pub const MUSIC: &str = "\u{E8D6}";
     pub const WARN: &str = "\u{E7BA}";
 }
 
@@ -300,6 +295,22 @@ pub fn install(ctx: &Context) {
     });
 }
 
+/// egui, basılıyken fare 6 noktadan çok oynarsa ya da tuş 0,8 saniyeden uzun basılı kalırsa tıklamayı saymaz.
+/// Aynı öğenin üstünde basılıp bırakılan her basış burada tıklama sayılır.
+pub fn sure(mut resp: Response) -> Response {
+    let key = Id::new("basilan-oge");
+    let (down, up, pos) = resp.ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos()));
+    if down && resp.is_pointer_button_down_on() {
+        resp.ctx.data_mut(|d| d.insert_temp(key, resp.id));
+    } else if up && resp.ctx.data(|d| d.get_temp::<Id>(key)) == Some(resp.id) {
+        resp.ctx.data_mut(|d| d.remove::<Id>(key));
+        if pos.is_some_and(|p| resp.interact_rect.contains(p)) {
+            resp.flags.insert(response::Flags::FAKE_PRIMARY_CLICKED);
+        }
+    }
+    resp
+}
+
 pub fn button(ui: &mut Ui, ico: &str, text: &str, fill: Option<Color32>, enabled: bool) -> Response {
     wide_button(ui, ico, text, fill, enabled, 0.0)
 }
@@ -330,7 +341,7 @@ pub fn wide_button(ui: &mut Ui, ico: &str, text: &str, fill: Option<Color32>, en
         ui.painter().galley_with_override_text_color(pos2(x, r.center().y - s.y / 2.0 + press), g, tc);
         x += s.x + gap;
     }
-    if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
+    if enabled { sure(resp).on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
 pub fn icon_button(ui: &mut Ui, ico: &str, tip: &str, enabled: bool) -> Response {
@@ -342,12 +353,13 @@ pub fn icon_button(ui: &mut Ui, ico: &str, tip: &str, enabled: bool) -> Response
     ui.painter().rect_filled(r.shrink(3.0 * (1.0 - t) + 2.0 * press), 9, CARD_HI.gamma_multiply(t));
     // Yazı boyutu yerine renk değişir; her ara boyut yeni bir harf dokusu üretirdi
     ui.painter().text(r.center() + vec2(0.0, press), Align2::CENTER_CENTER, ico, FontId::new(16.0, icons()), RAIL.gamma_multiply(0.7).lerp_to_gamma(DIM.lerp_to_gamma(TEXT, t), on));
-    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+    let resp = if enabled { sure(resp).on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     resp.on_hover_text(tip)
 }
 
 pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
-    let (r, mut resp) = ui.allocate_exact_size(vec2(46.0, 26.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(46.0, 26.0), Sense::click());
+    let mut resp = sure(resp);
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -401,6 +413,7 @@ pub fn slider(ui: &mut Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, re
 pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
     let g = ui.painter().layout_no_wrap(text.into(), FontId::new(13.0, semi()), TEXT);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0, 32.0), Sense::click());
+    let resp = sure(resp);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, text));
     let (s, h) = (hot(ui.ctx(), resp.id, on, 0.18), hot(ui.ctx(), resp.id.with("ust"), resp.hovered(), 0.14));
     let press = hot(ui.ctx(), resp.id.with("bas"), resp.is_pointer_button_down_on(), 0.08);
@@ -422,6 +435,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, opts: &[(T, &str)]
             for (o, l) in opts {
                 let g = ui.painter().layout_no_wrap((*l).into(), FontId::new(13.0, semi()), TEXT);
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 30.0), Sense::click());
+                let resp = sure(resp);
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, *v == *o, *l));
                 if resp.clicked() && *v != *o {
                     *v = *o;

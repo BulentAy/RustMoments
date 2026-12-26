@@ -174,6 +174,11 @@ impl Edit {
         Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], covers: vec![], aspect: Aspect::Original, crop_pos: 0.5 }
     }
 
+    /// Kareye basılacak resim, kutu ya da metin var
+    pub(super) fn layered(&self) -> bool {
+        !self.covers.is_empty() || self.texts.iter().any(|t| !t.text.trim().is_empty())
+    }
+
     pub fn duration(&self) -> f64 {
         self.segments.iter().map(|s| s.1 - s.0).sum()
     }
@@ -281,14 +286,14 @@ fn plan(e: &Edit, i: &Info, o: &Opts) -> Plan {
 }
 
 /// Resim, kutu ve metin katmanlarını D2D ile kareye basar.
-struct Overlay {
+pub(super) struct Overlay {
     dc: ID2D1DeviceContext,
     items: Vec<(ID2D1Bitmap, D2D_RECT_F, f64, f64)>,
-    target: ID3D11Texture2D,
+    pub(super) target: ID3D11Texture2D,
 }
 
 impl Overlay {
-    fn new(gpu: &Gpu, e: &Edit, info: &Info, out: (u32, u32)) -> Res<Self> {
+    pub(super) fn new(gpu: &Gpu, e: &Edit, info: &Info, out: (u32, u32)) -> Res<Self> {
         unsafe {
             let f: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None).ctx("Direct2D")?;
             let d: IDXGIDevice = gpu.dev.cast().ctx("Direct2D")?;
@@ -329,7 +334,7 @@ impl Overlay {
         }
     }
 
-    fn draw(&self, src_t: f64) -> Res<()> {
+    pub(super) fn draw(&self, src_t: f64) -> Res<()> {
         unsafe {
             let rt: ID2D1RenderTarget = self.dc.cast().ctx("Direct2D")?;
             rt.BeginDraw();
@@ -427,7 +432,7 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
     let gpu = Gpu::new(None)?;
     let mut rd = VideoReader::open(&gpu, src)?;
     let mut enc = VideoEncoder::new(&gpu, &EncoderCfg { codec, width: p.out.0, height: p.out.1, fps: p.fps, bitrate: p.bitrate, offline: true })?;
-    let ov = if !e.covers.is_empty() || e.texts.iter().any(|t| !t.text.trim().is_empty()) { Some(Overlay::new(&gpu, e, info, p.out)?) } else { None };
+    let ov = if e.layered() { Some(Overlay::new(&gpu, e, info, p.out)?) } else { None };
 
     let on: Vec<_> = e.audio.iter().filter(|a| !a.muted && a.volume > 0.001).collect();
     // Oynatıcıların çaldığı ilk kanal karışım; istenirse ardından tek tek kanallar
@@ -450,7 +455,7 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
     let expected = (total * (p.fps as f64 + 48.0 * audio.len() as f64)) as usize + 64;
     let mut mux = Muxer::create(dst, tracks, expected)?;
 
-    let crop = e.crop(info.width, info.height);
+    let crop = rd.area(e.crop(info.width, info.height));
     let whole = RECT { left: 0, top: 0, right: p.out.0 as i32, bottom: p.out.1 as i32 };
     let step = 1.0 / p.fps as f64;
     let dur = (step * 1e7) as i64;

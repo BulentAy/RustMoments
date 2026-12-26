@@ -404,6 +404,32 @@ fn be32(d: &[u8], at: usize) -> u32 {
     d.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap())).unwrap_or(0)
 }
 
+/// Görüntü paketlerinin zamanı ve boyu. Hareketli sahnede paketler büyür, duran ekranda küçülür.
+pub fn video_load(path: &Path) -> Vec<(f64, u32)> {
+    let Ok(d) = read_moov(path) else { return vec![] };
+    let t = boxes(&d).find(|b| b.0 == b"trak" && find(b.1, &[b"mdia", b"hdlr"]).is_some_and(|h| h.get(8..12) == Some(b"vide")));
+    let read = |t: &[u8]| {
+        let mdhd = find(t, &[b"mdia", b"mdhd"])?;
+        let scale = be32(mdhd, if mdhd.first() == Some(&1) { 20 } else { 12 }).max(1) as f64;
+        let stbl = find(t, &[b"mdia", b"minf", b"stbl"])?;
+        let (stsz, stts) = (find(stbl, &[b"stsz"])?, find(stbl, &[b"stts"])?);
+        let mut out = vec![];
+        let mut at = 0u64;
+        for i in 0..be32(stts, 4) as usize {
+            for _ in 0..be32(stts, 8 + i * 8) {
+                let k = 12 + out.len() * 4;
+                if k + 4 > stsz.len() {
+                    return Some(out);
+                }
+                out.push((at as f64 / scale, be32(stsz, k)));
+                at += be32(stts, 12 + i * 8) as u64;
+            }
+        }
+        Some(out)
+    };
+    t.and_then(|t| read(t.1)).unwrap_or_default()
+}
+
 /// Bir AAC kanalının dosyadaki paketleri
 pub struct AacTrack {
     pub rate: u32,
