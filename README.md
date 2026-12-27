@@ -1,93 +1,168 @@
-# RustMoment
+<div align="center">
 
-Windows için hafif bir oyun klibi programı. Sen oynarken son saniyeleri hazırda tutar. Güzel bir an yaşayınca bir tuşa basarsın, o an klip olur. Sonra klibi kesip düzenler, Discord'da paylaşırsın.
+<img src="assets/icon.svg" width="104" alt="RustMoments logo">
 
-Bu depo, SteelSeries fare ayarları eklenmiş bir forktur; aşağıdaki indirme bağlantıları fare ayarı olmayan [asıl sürüme](https://github.com/LeBlach/RustMoments) gider.
+# RustMoments
 
-Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, oyun yokken yakalama tamamen durur.
+**A lightweight game clip recorder for Windows, written in Rust.**<br>
+Play as usual, press a key when something great happens, and the last moments are already saved.
 
-**[İndir: RustMoment-Setup.exe](https://github.com/LeBlach/RustMoment/releases/latest/download/RustMoment-Setup.exe)**
+[![Latest release](https://img.shields.io/github/v/release/LeBlach/RustMoments?style=flat-square&color=E11D37&label=release)](https://github.com/LeBlach/RustMoments/releases/latest)
+![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-2b2d31?style=flat-square)
+![Made with Rust](https://img.shields.io/badge/made%20with-Rust-2b2d31?style=flat-square)
 
-## Neler yapar
+### [Download for Windows](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoment-Setup.exe)
 
-- **Oyunu kendisi algılar.** Oyun açılınca kayda hazırlanır, kapanınca durur. İstersen masaüstünü de kaydeder: Kayıt ayarları > **Masaüstünü kayıt al**. **Masaüstü kaydı otomatik açık gelsin** açıksa program her açıldığında, yakalama duraklatılmış olsa bile, masaüstü kaydı başlar.
-- **Son anları klip yapar.** Kısayola basınca son 10 saniye ile 10 dakika arası kaydedilir. Uzun kayıt için ayrı bir tuş var. Kısayollar oyunda Ctrl ya da Shift basılıyken de çalışır. Kayıt alınırken saatin yanındaki simgede beyaz nokta görünür.
-- **Tepkinden klip alır.** İstersen bağırdığında, güldüğünde ya da sohbet coştuğunda o anı tuşa basmadan kaydeder; her oyunda çalışır. Senin olağan konuşma sesini öğrenir, ses bilgisayarından çıkmaz. Kayıt ayarlarından açılır, duyarlılığı seçilir. Bu klipler "Otomatik" etiketi taşır.
-- **Oyun bitince özet gösterir.** O oturumun klipleri küçük bir pencerede açılır: izle, yıldızla, sil, paylaş ya da tek tuşla montaj yap.
-- **Sesleri ayrı tutar.** Oyun sesi, sohbet (Discord, TeamSpeak, Mumble) ve mikrofon ayrı kanallardadır. Kayıttan sonra her birini kısabilir ya da kapatabilirsin.
-- **Dar çözünürlüğü uzatır.** 4:3 gibi bir çözünürlükte tam ekran oynarken klip, ekranda gördüğün gibi 16:9 kaydedilir. Eski dar kliplere sağ tıklayıp **16:9'a uzat** ile kopya çıkarabilirsin.
-- **Klibi düzenler.** Kırpma, bölme, aradan parça silme, yazı ekleme ve 9:16 gibi tuval boyutları. Göstermek istemediğin yerleri resimle ya da düz renk kutuyla kapatabilirsin. Asıl dosya değişmez.
-- **Montaj yapar.** Klipler sayfasında **Montaj**'a basıp klipleri seç. Program en hareketli anları bulup sade ya da sinematik biçimde birleştirir. Dosya oluşturmadan önce canlı izler; sahneleri çıkarır, sıralar ya da başka bir anla değiştirirsin. Kırptığın klipler kırptığın hâliyle girer. İstersen müzik eklersin; sahneler vuruşlarına oturur.
-- **Discord'da paylaşır.** Klibi istediğin boyuta küçültüp panoya koyar ya da eklediğin kanala doğrudan gönderir.
-- **Klipleri düzenli tutar.** Oyuna göre süzme, arama, favoriler. Kesilen klipler ve son izlenen klip listede belli olur.
-- **Mikrofonu temizler.** Gürültü azaltma ve ses ayarları içinde gelir.
-- **SteelSeries kliplerini aktarır.** SteelSeries Moments'taki klipler oyunları, tarihleri, kırpmaları ve ses ayarlarıyla gelir. Asılları olduğu gibi kalır.
-- **SteelSeries faresini ayarlar.** Aerox 3 Wireless için DPI kademeleri, polling hızı ve ışık. SteelSeries GG gerekmez.
-- **Kendini günceller.** Yeni sürümler arka planda iner.
+[Features](#features) · [Getting started](#getting-started) · [Shortcuts](#shortcuts) · [FAQ](#faq) · [Building](#building-from-source)
 
-## Kurulum
+<br>
 
-1. [RustMoment-Setup.exe](https://github.com/LeBlach/RustMoment/releases/latest/download/RustMoment-Setup.exe) dosyasını indirip çalıştır.
-2. Bir oyun aç ve oynarken **Alt + F10**'a bas.
-3. Klibin RustMoment penceresinde görünür.
+<img src="assets/readme/library.webp" width="920" alt="The clip library">
 
-Windows 10 (2004) ya da daha yenisi gerekir, yönetici izni gerekmez. Program dijital olarak imzalı olmadığı için Windows ilk açılışta "Windows kişisel bilgisayarınızı korudu" uyarısı gösterebilir.
+</div>
 
-Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kapatsan da kayıt sürer. Tamamen kapatmak için simgeye sağ tıkla. Bilgisayar açılınca kendiliğinden başlar, istemezsen Kayıt ayarlarından kapatabilirsin.
+## This fork
 
-## SteelSeries kliplerini aktarma
+A fork of [LeBlach/RustMoments](https://github.com/LeBlach/RustMoments) with a few additions. The download links on this page lead to the original, which does not have them; to get them, build this repository from source. Updates are looked up in this repository too, so the original never replaces it.
 
-Kayıt ayarları > Genel > **Klipleri aktar** > **SteelSeries GG**. Aynı diskteki klipler ek yer kaplamaz, başka diskteyse kopyalanır. Yeniden çalıştırırsan yalnızca yeni klipler gelir. Klibe SteelSeries'te eklenmiş yazılar aktarılmaz.
+- **SteelSeries mouse settings.** DPI levels, polling rate and lighting for the Aerox 3 Wireless, without SteelSeries GG. Works over the 2.4 GHz receiver or a cable, not Bluetooth. Nothing is sent while GG is running. The protocol comes from [rivalcfg](https://github.com/flozz/rivalcfg).
+- **Stretched 16:9 clips.** Playing full screen at a narrow resolution such as 4:3 is recorded the way it looks on screen. Existing narrow clips can be converted from the right-click menu or automatically; the originals stay.
+- **Desktop recording switch**, with an option to turn it on every time the app opens, even if capture was paused.
 
-## Fare ayarları
+## Why RustMoments
 
-**Fare** sayfasından açılır; 2.4 GHz alıcı ya da kabloyla çalışır, Bluetooth'ta çalışmaz. DPI ve polling farenin hafızasında kalır. Sabit renkleri fare hatırlamaz; kayıt servisi fare açılınca yeniden gönderir. SteelSeries GG fareye kendi ayarlarını yazdığı için o açıkken buradakiler gönderilmez, kapanınca gönderilir.
+- **Light on your PC.** Video is compressed by the graphics card's dedicated encoder, and capture stops completely when no game is running.
+- **No account, no cloud.** Clips are plain MP4 files in your own Videos folder.
+- **Everything in one place.** Record, trim, build a montage and share, without opening another program.
 
-Protokol [rivalcfg](https://github.com/flozz/rivalcfg) projesinden alındı.
+## Features
 
-## Güncelleme
+|  |  |
+| :---: | :---: |
+| <img src="assets/readme/editor.webp" alt="Clip editor"><br>**Editor** with separate game, chat and microphone tracks | <img src="assets/readme/montage.webp" alt="Montage maker"><br>**Montage** built from your best moments |
 
-Program açılınca ve 6 saatte bir GitHub'daki son sürüme bakar. Yenisi varsa indirir, SHA-256 özetini doğrular ve yerine koyar.
-Arka plan servisi oyun yokken kendiliğinden, pencere ise "Yeniden başlat" deyince yeni sürüme geçer. Kayıt ayarları'ndan kapatılabilir.
+### Record
 
-## Kısayollar
+- Detects games on its own, or captures the whole screen if you prefer.
+- Saves the last 10 seconds to 10 minutes with one key. A second key starts and stops a longer recording.
+- Keeps recording when you Alt+Tab; the picture holds the last game frame while the sound continues.
+- H.264 or HEVC, with adjustable resolution, frame rate and bitrate.
 
-| Yer | Tuş | İş |
+### Automatic clips
+
+- Saves the moment when you laugh, shout, or your voice chat erupts. It works in every game.
+- Learns your normal speaking voice. The audio is analyzed on your PC and never leaves it.
+- After you close a game, a summary shows the clips from that session. Keep, delete, share or turn them into a montage.
+
+### Edit
+
+- Trim, split, cut out the middle, add text, and switch to formats such as 9:16.
+- Turn game, chat and microphone sound up or down separately, even after recording.
+- Cover anything you do not want to show with a picture or a solid box.
+- The original file is never changed.
+
+### Montage
+
+- Pick some clips and RustMoments finds the most active moments and puts them together.
+- Watch the result live before saving. Reorder, replace or remove any scene.
+- Add your own music, and the cuts follow the beat.
+
+### Share and organize
+
+- Shrinks a clip to the size you choose, then copies it for Discord or sends it straight to a channel through a webhook.
+- Filter by game, search and mark favorites.
+- Imports SteelSeries Moments clips with their games, dates, trims and volume settings. The originals stay untouched.
+
+## Getting started
+
+1. Download and run **[RustMoment-Setup.exe](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoment-Setup.exe)**. Administrator rights are not needed.
+2. Start a game.
+3. Press <kbd>Alt</kbd> + <kbd>F10</kbd> when something happens. The clip appears in the RustMoments window.
+
+**Requirements:** Windows 10 version 2004 or newer, and a graphics card with a hardware video encoder.
+
+> [!NOTE]
+> RustMoments is not digitally signed, so Windows may show a "Windows protected your PC" message the first time you open it.
+>
+> The current release (0.7.0) is in Turkish. English is coming in the next version, and the screenshots above already show it.
+
+## Shortcuts
+
+| Where | Keys | Action |
 | --- | --- | --- |
-| Oyunda | Alt + F10 (değiştirilebilir) | Son saniyeleri klip olarak kaydeder |
-| Oyunda | Alt + F9 (değiştirilebilir) | Elle kaydı başlatır / durdurur |
-| Her yerde | Kayıt ayarları'ndan atanır | Tüm ekran ile oyunlar arasında geçer |
-| Klip listesinde | Ctrl + tık | Klibi montaj için seçer |
-| Klip listesinde | Orta tuş | Fareyle kaydırır; yeniden basınca durur |
-| Klipte | Esc | Klibi kapatır |
-| Klipte | Page Up / Page Down | Önceki / sonraki klip |
-| Klipte | Boşluk | Oynat / duraklat |
-| Klipte | ↑ / ↓, M | İzleme sesini aç, kıs / kapat |
-| Açılan pencerede | Boşluk | Onaylar (Sil, Paylaş, Dışa aktar) |
-| Klipte | S, Delete | Böl, seçili parçayı sil |
-| Klipte | Ctrl+Z, Ctrl+Y | Geri al, yinele |
-| Klipte | F | Tam ekran |
+| In game | <kbd>Alt</kbd> + <kbd>F10</kbd> | Save the last moments as a clip |
+| In game | <kbd>Alt</kbd> + <kbd>F9</kbd> | Start or stop a manual recording |
+| Editor | <kbd>Space</kbd> | Play or pause |
+| Editor | <kbd>S</kbd>, <kbd>Delete</kbd> | Split, remove the selected part |
+| Editor | <kbd>Ctrl</kbd> + <kbd>Z</kbd>, <kbd>Ctrl</kbd> + <kbd>Y</kbd> | Undo, redo |
 
-## Ses kanalları
+<details>
+<summary>More editor shortcuts</summary>
 
-Klipte dört kanal bulunur: Karışım (oynatıcıların çaldığı), Ses (oyun), Sohbet (Discord, TeamSpeak, Mumble) ve Mikrofon.
+| Keys | Action |
+| --- | --- |
+| <kbd>Page Up</kbd>, <kbd>Page Down</kbd> | Previous or next clip |
+| <kbd>↑</kbd>, <kbd>↓</kbd>, <kbd>M</kbd> | Playback volume, mute |
+| <kbd>F</kbd> | Full screen |
+| <kbd>Esc</kbd> | Close the clip |
 
-## Dosyalar
+</details>
 
-- Klipler: `Videolar\RustMoment`
-- Ayarlar ve günlükler: `%APPDATA%\RustMoment`
+The in-game keys can be changed in the settings. A key for switching between game and full-screen capture can be assigned there too.
 
-## Derleme
+## FAQ
 
-    cargo build --release
+<details>
+<summary><b>Where are my clips?</b></summary>
 
-Yeni sürüm yayımlamak: `Cargo.toml` içindeki sürümü yükselt, commit'le, `yayinla.ps1` çalıştır.
+In `Videos\RustMoment`, sorted into one folder per game. Settings and logs are in `%APPDATA%\RustMoment`.
+</details>
 
-Arkadaşlara gönderilecek kurulum dosyası (`RustMoment-Setup.exe`): `paketle.ps1`
+<details>
+<summary><b>Does it keep running when I close the window?</b></summary>
 
-Arayüz denemeleri için: `cargo build --profile fast --features uitest`
-(`RUSTMOMENT_HOME` ayrı bir veri klasörü, `RUSTMOMENT_BACKGROUND=1` gizli pencere kullanır.)
+Yes, recording continues from the icon next to the clock. A white dot on the icon means it is recording. Right-click the icon to quit.
+It starts with Windows by default, which you can turn off in the settings.
+</details>
 
-## Not
+<details>
+<summary><b>How do updates work?</b></summary>
 
-RustMoment bağımsız bir projedir. SteelSeries ya da Discord ile bağlantılı değildir, onlar tarafından onaylanmamıştır. Adı geçen markalar sahiplerine aittir.
+RustMoments looks for a new release here on GitHub when it starts and every six hours. It checks the SHA-256 hash of the download, then installs it while no game is running. Automatic updates can be turned off.
+</details>
+
+<details>
+<summary><b>Which sound tracks does a clip have?</b></summary>
+
+Four: a mix that every player can play, plus separate tracks for the game, voice chat (Discord, TeamSpeak, Mumble) and your microphone.
+</details>
+
+## Building from source
+
+You need a recent stable [Rust](https://rustup.rs) toolchain on Windows.
+
+```powershell
+git clone https://github.com/LeBlach/RustMoments.git
+cd RustMoments
+cargo build --release
+cargo test --lib
+```
+
+| Path | Contents |
+| --- | --- |
+| `src/engine` | Screen and sound capture, encoding, replay buffer, reaction detection |
+| `src/media` | MP4 reading and writing, export, montage |
+| `src/daemon` | Background service, game detection, notifications |
+| `src/ui` | The app window |
+
+<details>
+<summary>Packaging and releasing</summary>
+
+- `paketle.ps1` builds `RustMoment.exe` and the `RustMoment-Setup.exe` installer.
+- `yayinla.ps1` publishes the version in `Cargo.toml` as a GitHub release.
+- `cargo build --profile fast --features uitest` builds a version that automated interface tests can control.
+</details>
+
+## Trademarks
+
+RustMoments is an independent project. It is not affiliated with or endorsed by SteelSeries or Discord. All trademarks belong to their owners.
