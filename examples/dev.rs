@@ -50,6 +50,39 @@ fn main() {
                 }
             }
         }
+        // Kliplerin sıralaması (dosyalar yalnızca okunur): dev hafta <gün> <klasör>
+        Some("hafta") => {
+            use rustmoments::media::{best::*, export::Edit, montage::study, mp4::probe};
+            let meta = std::env::var("CLIPS").ok().map(|p| serde_json::from_slice::<std::collections::BTreeMap<String, rustmoments::ui::meta::Meta>>(&std::fs::read(p).unwrap()).unwrap()).unwrap_or_default();
+            let since = std::time::SystemTime::now() - Duration::from_secs_f64(a[2].parse::<f64>().unwrap() * 86400.0);
+            let v: Vec<_> = rustmoments::ui::library::scan(std::path::Path::new(&a[3])).into_iter().map(|mut c| {
+                if let Some(t) = meta.get(&rustmoments::ui::meta::key(&c.path)).and_then(|m| m.time) {
+                    c.time = std::time::UNIX_EPOCH + Duration::from_secs(t);
+                }
+                c
+            }).filter(|c| c.time > since && c.dur < 600.0).collect();
+            let (mut list, mut known) = (vec![], vec![]);
+            for c in &v {
+                let i = probe(&c.path).unwrap();
+                let mut e = Edit::new(&i);
+                let m = meta.get(&rustmoments::ui::meta::key(&c.path)).cloned().unwrap_or_default();
+                m.apply(&mut e, i.duration);
+                list.push((c.path.clone(), e, i));
+                known.push(Known { stem: c.name.clone(), game: c.game.clone(), end: c.time.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64(), dur: c.dur, fav: m.fav, shared: !m.shares.is_empty(), edited: !m.kept().is_empty(), auto: c.auto });
+            }
+            let (s, c0) = (std::time::Instant::now(), cpu());
+            let p = study(list, true, &Default::default());
+            println!("{} klip, {:.0} sn görüntü: {:.1} sn sürdü, işlemci {:.1} sn", v.len(), v.iter().map(|c| c.dur).sum::<f64>(), s.elapsed().as_secs_f32(), (cpu() - c0) as f64 / 1e7);
+            let l: Vec<_> = known.into_iter().zip(p.iter().map(|p| p.as_ref().map(|p| p.learned.clone()).unwrap_or_default())).collect();
+            let r = rank(&l);
+            for (i, (k, _)) in l.iter().enumerate().filter(|(i, _)| !r.iter().any(|x| x.0 == *i)) {
+                println!("  girmeyen {i}: {} (bitiş {:.0}, {:.0} sn)", k.stem, k.end, k.dur);
+            }
+            for (i, why) in r {
+                let (k, x) = &l[i];
+                println!("{:<48} {:.0} {:>4.0} sn güç {:.4} gülme {:.1} bağırma {:.1} {:?} anlar {:?}", k.stem.chars().take(48).collect::<String>(), k.end, k.dur, x.punch, x.react.iter().filter(|r| r.laugh).map(|r| r.power).sum::<f32>(), x.react.iter().filter(|r| !r.laugh).map(|r| r.power).sum::<f32>(), why, p[i].as_ref().map(|p| p.moments.iter().take(3).map(|m| m.0.round()).collect::<Vec<_>>()));
+            }
+        }
         // Klipteki boş yerler, yarım saniyelik şeritlerle: dev bosluk <klip>...
         Some("bosluk") => {
             for f in &a[2..] {

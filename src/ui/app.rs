@@ -595,7 +595,7 @@ impl App {
         if !self.lib.games.iter().any(|g| g.0 == self.filter) {
             self.filter.clear();
         }
-        let mut pick = None;
+        let (mut pick, mut best) = (None, false);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if chip(ui, tr!("Tümü", "All"), self.filter.is_empty() && !self.fav_only && !self.auto_only).clicked() {
@@ -609,7 +609,15 @@ impl App {
                     pick = Some((String::new(), 2));
                 }
             }
-            let end = ui.max_rect().right() - 20.0;
+            let mut end = ui.max_rect().right() - 20.0;
+            if self.lib.clips.iter().any(|c| c.game != tr!("Montaj", "Montage")) {
+                let n = self.week().len();
+                let r = Rect::from_x_y_ranges(end - 260.0..=end + 12.0, ui.max_rect().top()..=ui.max_rect().top() + 32.0);
+                let mut b = ui.new_child(UiBuilder::new().id_salt("hafta").max_rect(r).layout(Layout::right_to_left(Align::Center)));
+                let tip = if self.filter.is_empty() { tr!("Son 7 günün en iyi kliplerini seçip tek videoda toplar; kaydetmeden önce izler, değiştirirsin", "Picks the best clips of the last 7 days and combines them into one video. You can watch and change it before saving").to_string() } else { trf!("{} için son 7 günün en iyi kliplerini tek videoda toplar", "Combines your best {} clips of the last 7 days into one video", self.filter) };
+                best = button(&mut b, ic::STAR_ON, tr!("Haftanın en iyileri", "Best of the week"), None, n >= 2).on_hover_text(tip).on_disabled_hover_text(tr!("Son 7 günde en az iki klip olunca açılır", "Available when you have at least two clips from the last 7 days")).clicked();
+                end = b.min_rect().left() - 12.0;
+            }
             let mut rest = self.lib.games.iter().peekable();
             while let Some((g, _)) = rest.peek() {
                 let w = ui.painter().layout_no_wrap(g.clone(), FontId::new(13.0, semi()), TEXT).size().x + 28.0;
@@ -643,6 +651,9 @@ impl App {
                 });
             }
         });
+        if best {
+            self.open_week();
+        }
         if let Some((g, k)) = pick {
             let (fav, auto) = (k == 1, k == 2);
             if (&g, fav, auto) != (&self.filter, self.fav_only, self.auto_only) {

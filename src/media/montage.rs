@@ -1,5 +1,6 @@
 //! Seçilen kliplerin iyi anlarından montaj; müzik varsa sahneler vuruşlarına oturur. Klipler hep kendi hızında ve kendi sesiyle akar. Canlı önizleme ile yazılan dosya
 //! aynı plandan, aynı çizimden çıkar.
+use super::best::{reactions, Learned};
 use super::decode::{AudioReader, Frame, VideoReader};
 use super::export::{Aspect, Edit, Overlay};
 use super::image::Image;
@@ -74,17 +75,29 @@ pub struct Part {
     pub moments: Vec<(f64, bool)>,
     /// Sesini ötekilerle aynı düzeye getiren çarpan
     level: f32,
+    /// Kliplerin karşılaştırılması için; yalnızca istenince dolar
+    pub learned: Learned,
 }
 
 impl Part {
-    fn open(path: PathBuf, edit: Edit, info: Info, pr: &Progress) -> Res<Self> {
+    fn open(path: PathBuf, edit: Edit, info: Info, compare: bool, pr: &Progress) -> Res<Self> {
         let segs: Vec<_> = edit.segments.iter().copied().filter(|s| s.1 - s.0 >= 0.4).collect();
         let segs = if segs.is_empty() { edit.segments.clone() } else { segs };
         let mut rd: Vec<_> = readers(&path, &edit, &info, false, true)?.into_iter().map(Track::reader).collect();
-        let (moments, loud) = moments(&mut rd, &segs, &video_load(&path), &|| pr.check())?;
+        let (mut moments, loud, punch) = moments(&mut rd, &segs, &video_load(&path), &|| pr.check())?;
         // Sessiz klip aşırı yükseltilmez
         let level = if loud > 0.004 { (0.17 / loud).clamp(0.25, 4.0) } else { 1.0 };
-        Ok(Self { path, edit, info, moments, level })
+        let mut learned = Learned { punch, react: vec![] };
+        if compare {
+            learned.react = reactions(&path, &edit, &|| pr.check())?;
+            // Güldüren an tepkiden hemen öncedir
+            let best = learned.react.iter().filter(|r| r.laugh && r.power > 0.45).max_by(|a, b| a.power.total_cmp(&b.power));
+            if let Some(at) = best.map(|r| (r.at - 1.5).max(segs[0].0)) {
+                moments.retain(|m| (m.0 - at).abs() > 4.2);
+                moments.insert(0, (at, true));
+            }
+        }
+        Ok(Self { path, edit, info, moments, level, learned })
     }
 
     /// Kullanıcının kırptığı klip montaja olduğu gibi girer
@@ -109,10 +122,15 @@ impl Part {
 
 /// Klipleri aynı anda birkaç koldan inceler.
 pub fn analyse(list: Vec<(PathBuf, Edit, Info)>, pr: &Progress) -> Res<Vec<Part>> {
-    let n = list.len();
-    if n == 0 {
+    if list.is_empty() {
         return Err(tr!("Montaj için klip seçilmedi", "No clips selected for the montage").into());
     }
+    study(list, false, pr).into_iter().collect()
+}
+
+/// Her klibin sonucu ayrı; `compare`: tepkileri de dinle
+pub fn study(list: Vec<(PathBuf, Edit, Info)>, compare: bool, pr: &Progress) -> Vec<Res<Part>> {
+    let n = list.len();
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let out: Mutex<Vec<Option<Res<Part>>>> = Mutex::new((0..n).map(|_| None).collect());
     std::thread::scope(|s| {
@@ -124,14 +142,14 @@ pub fn analyse(list: Vec<(PathBuf, Edit, Info)>, pr: &Progress) -> Res<Vec<Part>
                 loop {
                     let k = next.fetch_add(1, Ordering::Relaxed);
                     let Some((p, e, i)) = list.get(k) else { break };
-                    let r = Part::open(p.clone(), e.clone(), i.clone(), pr).map_err(|e| format!("{}: {e}", p.file_stem().unwrap_or_default().to_string_lossy()));
+                    let r = Part::open(p.clone(), e.clone(), i.clone(), compare, pr).map_err(|e| format!("{}: {e}", p.file_stem().unwrap_or_default().to_string_lossy()));
                     out.lock().unwrap()[k] = Some(r);
                     pr.set((done.fetch_add(1, Ordering::Relaxed) + 1) as f64 / n as f64);
                 }
             });
         }
     });
-    out.into_inner().unwrap().into_iter().map(|p| p.unwrap()).collect()
+    out.into_inner().unwrap().into_iter().map(Option::unwrap).collect()
 }
 
 /// Müziğin vuruşları
@@ -206,28 +224,29 @@ fn share_out(found: &[usize], budget: usize) -> Vec<(usize, bool)> {
     (0..n).map(|i| (extra[i] + 1, i < big || i == 0)).collect()
 }
 
-/// Programın önerdiği sahneler. `length`: saniye, 0 = klip sayısına göre
-pub fn suggest(parts: &[Part], look: &Look, heard: Option<&Beats>, length: u32) -> Vec<Scene> {
+/// Programın önerdiği sahneler: `pick` klipleri, verildiği sırayla. `length`: saniye, 0 = klip sayısına göre
+pub fn suggest(parts: &[Part], pick: &[usize], look: &Look, heard: Option<&Beats>, length: u32) -> Vec<Scene> {
     let p = period(&look.music, heard);
-    let want = if length > 0 { length as f64 } else { (parts.len() as f64 * 6.0).clamp(12.0, 90.0) };
+    let want = if length > 0 { length as f64 } else { (pick.len() as f64 * 6.0).clamp(12.0, 90.0) };
     // Kırpılmış klipler tam uzunluğuyla girer; kalan süre ötekilerin iyi anlarına bölünür
-    let whole: f64 = parts.iter().filter(|c| c.trimmed()).map(|c| c.edit.duration()).sum();
+    let whole: f64 = pick.iter().map(|&i| &parts[i]).filter(|c| c.trimmed()).map(|c| c.edit.duration()).sum();
     let budget = ((want - whole).max(0.0) / p / unit(look.style, p) as f64).round().max(2.0) as usize;
-    let free: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].trimmed()).collect();
+    let free: Vec<usize> = pick.iter().copied().filter(|&i| !parts[i].trimmed()).collect();
     // Süre belli değilse durgun anlarla uzatılmaz
     let found: Vec<_> = free.iter().map(|&i| parts[i].moments.iter().filter(|m| m.1 || length > 0).count().max(1)).collect();
     let mut share = share_out(&found, budget).into_iter();
     let mut out = vec![];
-    for (clip, c) in parts.iter().enumerate() {
+    for &clip in pick {
+        let c = &parts[clip];
         if c.trimmed() {
             out.extend(c.whole(clip));
             continue;
         }
         let (count, big) = share.next().unwrap();
         let m = &c.moments;
-        let mut pick: Vec<f64> = m.iter().take(count).map(|m| m.0).collect();
-        pick.sort_by(f64::total_cmp);
-        out.extend(pick.into_iter().map(|at| Scene { clip, at, size: 1 + (big && at == m[0].0) as u8 }));
+        let mut at: Vec<f64> = m.iter().take(count).map(|m| m.0).collect();
+        at.sort_by(f64::total_cmp);
+        out.extend(at.into_iter().map(|at| Scene { clip, at, size: 1 + (big && at == m[0].0) as u8 }));
     }
     out
 }
@@ -748,10 +767,11 @@ pub fn make(parts: &Arc<Vec<Part>>, look: &Look, heard: Option<&Beats>, scenes: 
 
 fn run(parts: &Arc<Vec<Part>>, look: &Look, heard: Option<&Beats>, scenes: &[Scene], dst: &Path, pr: &Progress) -> Res<()> {
     let p = Plan::new(parts, look, heard, scenes);
-    let short = parts.iter().map(|e| e.info.width.min(e.info.height)).max().unwrap_or(1080).clamp(720, 1440) & !1;
+    let used = || p.shots.iter().map(|s| &parts[s.clip]);
+    let short = used().map(|e| e.info.width.min(e.info.height)).max().unwrap_or(1080).clamp(720, 1440) & !1;
     let out = canvas(short, look.vertical);
-    let fps = if parts.iter().any(|e| e.info.fps > 45.0) { 60 } else { 30 };
-    log(&format!("montaj: {} klip, {} sahne, {:.1} sn, {out:?} @{fps}", parts.len(), p.shots.len(), p.total));
+    let fps = if used().any(|e| e.info.fps > 45.0) { 60 } else { 30 };
+    log(&format!("montaj: {} klip, {} sahne, {:.1} sn, {out:?} @{fps}", p.shots.iter().map(|s| s.clip).collect::<std::collections::BTreeSet<_>>().len(), p.shots.len(), p.total));
 
     // Ses önce bütünüyle sıkıştırılır; ham hâli görüntü işlenirken yer tutmaz
     let mut sent = 0;
@@ -836,7 +856,7 @@ mod tests {
         let info = Info { duration: 60.0, width: 1920, height: 1080, fps: 60.0, ..Default::default() };
         let mut edit = Edit::new(&info);
         edit.segments = segments;
-        Part { path: "a.mp4".into(), edit, info, moments: vec![(30.0, true), (10.0, true), (50.0, false)], level: 1.0 }
+        Part { path: "a.mp4".into(), edit, info, moments: vec![(30.0, true), (10.0, true), (50.0, false)], level: 1.0, learned: Learned::default() }
     }
 
     fn look(style: Style) -> Look {
@@ -870,7 +890,7 @@ mod tests {
     fn scenes_follow_each_other_without_gaps() {
         let parts = [part(vec![(0.0, 60.0)]), part(vec![(0.0, 60.0)])];
         let l = look(Style::Plain);
-        let v = suggest(&parts, &l, None, 30);
+        let v = suggest(&parts, &[0, 1], &l, None, 30);
         let p = Plan::new(&parts, &l, None, &v);
         assert!(v.iter().any(|s| s.clip == 1) && (p.total - 30.0).abs() < 18.0);
         for (i, w) in p.shots.windows(2).enumerate() {
@@ -878,7 +898,9 @@ mod tests {
             assert_eq!(p.index(w[1].start, 0.0), i + 1);
         }
         // Süre verilmediyse durgun an alınmaz
-        assert!(suggest(&parts, &l, None, 0).iter().all(|s| s.at != 50.0));
+        assert!(suggest(&parts, &[0, 1], &l, None, 0).iter().all(|s| s.at != 50.0));
+        // Yalnızca istenen klipler girer
+        assert!(suggest(&parts, &[1], &l, None, 0).iter().all(|s| s.clip == 1));
     }
 
     #[test]
@@ -888,7 +910,7 @@ mod tests {
         for (music, heard) in [(Music::None, None), (Music::Fast, None), (Music::File("m.mp3".into()), Some(&b))] {
             for length in [0, 15, 60] {
                 let l = Look { music: music.clone(), ..look(Style::Plain) };
-                let v = suggest(&parts, &l, heard, length);
+                let v = suggest(&parts, &[0, 1, 2], &l, heard, length);
                 let p = Plan::new(&parts, &l, heard, &v);
                 let cut: Vec<_> = p.shots.iter().filter(|s| s.clip != 1).map(|s| (s.from, s.from + s.len)).collect();
                 assert_eq!(cut.len(), 3);

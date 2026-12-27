@@ -8,19 +8,20 @@ use super::player::pump;
 use super::theme::*;
 use crate::discord::Progress;
 use crate::engine::gpu::{srv, Gpu};
+use crate::media::best::{rank, Known, Why};
 use crate::media::export::Edit;
 use crate::media::image::Grabber;
-use crate::media::montage::{analyse, canvas, hear, make, sound, suggest, Look, Music, Part, Plan, Scene, Show, Sounds, Style};
+use crate::media::montage::{analyse, study, canvas, hear, make, sound, suggest, Look, Music, Part, Plan, Scene, Show, Sounds, Style};
 use crate::media::mp4::probe;
 use crate::media::rhythm::Beats;
-use crate::util::{fmt_time, log, sanitize, unique_path, Ctx, Res};
+use crate::util::{fmt_time, log, sanitize, timestamp, unique_path, Ctx, Res};
 use egui::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -322,6 +323,9 @@ enum Tune {
 type Picked = (PathBuf, Option<Edit>, Meta);
 type Task<T> = Option<(Arc<Progress>, Receiver<Res<T>>)>;
 
+/// En iyiden başlayarak klipler ve seçilme nedenleri
+type Order = Vec<(usize, Vec<Why>)>;
+
 /// Arka planda çalışan iş; bırakılınca iptal edilir
 fn task<T: Send + 'static>(ctx: &Context, f: impl FnOnce(&Progress) -> Res<T> + Send + 'static) -> Task<T> {
     let pr = Arc::new(Progress::default());
@@ -339,6 +343,11 @@ fn task<T: Send + 'static>(ctx: &Context, f: impl FnOnce(&Progress) -> Res<T> + 
 
 pub struct Montage {
     clips: Vec<Picked>,
+    /// Haftanın en iyileri: `clips` ile aynı sırada bilinenler; elle seçilen montajda boş
+    known: Vec<Known>,
+    order: Order,
+    /// Sıralamanın başından kaç klip girsin
+    count: usize,
     look: Look,
     tune: Tune,
     file: Option<PathBuf>,
@@ -346,7 +355,7 @@ pub struct Montage {
     length: u32,
     name: String,
     parts: Option<Arc<Vec<Part>>>,
-    loading: Task<Vec<Part>>,
+    loading: Task<(Vec<Part>, Order)>,
     heard: Option<(PathBuf, Arc<Beats>)>,
     hearing: Task<Beats>,
     err: Option<String>,
@@ -380,6 +389,9 @@ impl Montage {
         let look = Look { style: Style::Plain, music: Music::None, vertical: false, game: 1.0, voices: false, title: String::new() };
         Self {
             clips,
+            known: vec![],
+            order: vec![],
+            count: 0,
             // Beğenilen ayarlar sonraki montajda da gelir
             look: old.map_or(look, |o| Look { title: String::new(), ..o.look.clone() }),
             tune: old.map_or(Tune::None, |o| o.tune),
@@ -428,6 +440,21 @@ impl Montage {
         self.tune = Tune::File;
     }
 
+    /// Montaja giren klipler, çekiliş sırasıyla
+    fn chosen(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = match &self.parts {
+            Some(p) if self.known.is_empty() => (0..p.len()).collect(),
+            _ => self.order.iter().take(self.count).map(|o| o.0).collect(),
+        };
+        v.sort_unstable();
+        v
+    }
+
+    fn why(&self, clip: usize) -> String {
+        let v = self.order.iter().find(|o| o.0 == clip).map(|o| o.1.iter().take(3).map(|w| w.label()).collect::<Vec<_>>()).unwrap_or_default();
+        v.join(" · ")
+    }
+
     fn beats(&self) -> Option<Arc<Beats>> {
         match (&self.look.music, &self.heard) {
             (Music::File(p), Some((q, b))) if p == q => Some(b.clone()),
@@ -442,9 +469,9 @@ impl Montage {
     fn poll(&mut self, app: &App) {
         let ctx = &app.ctx;
         if self.parts.is_none() && self.loading.is_none() && self.err.is_none() {
-            let clips = self.clips.clone();
+            let (clips, known) = (self.clips.clone(), self.known.clone());
             self.loading = task(ctx, move |pr| {
-                let list = clips.into_iter().map(|(p, draft, meta)| {
+                let mut list = clips.into_iter().map(|(p, draft, meta)| {
                     let i = probe(&p).map_err(|e| format!("{}: {e}", p.file_stem().unwrap_or_default().to_string_lossy()))?;
                     let e = draft.unwrap_or_else(|| {
                         let mut e = Edit::new(&i);
@@ -452,14 +479,35 @@ impl Montage {
                         e
                     });
                     Ok((p, e, i))
-                }).collect::<Res<Vec<_>>>()?;
-                analyse(list, pr)
+                });
+                if known.is_empty() {
+                    return Ok((analyse(list.collect::<Res<Vec<_>>>()?, pr)?, vec![]));
+                }
+                // Açılamayan bir klip bütün haftayı durdurmasın
+                let (list, known): (Vec<_>, Vec<_>) = list.by_ref().zip(known).filter_map(|(l, k)| l.map_err(|e| log(&format!("haftanın en iyileri: {e}"))).ok().map(|l| (l, k))).unzip();
+                let all = study(list, true, pr);
+                pr.check()?;
+                let (parts, known): (Vec<_>, Vec<_>) = all.into_iter().zip(known).filter_map(|(p, k)| p.map_err(|e| log(&format!("haftanın en iyileri: {e}"))).ok().map(|p| (p, k))).unzip();
+                if parts.is_empty() {
+                    return Err(tr!("Kliplerin hiçbiri açılamadı", "None of the clips could be opened").into());
+                }
+                let look: Vec<_> = known.into_iter().zip(parts.iter().map(|p: &Part| p.learned.clone())).collect();
+                let order = rank(&look);
+                Ok((parts, order))
             });
         }
         if let Some(r) = self.loading.as_ref().and_then(|t| t.1.try_recv().ok()) {
             self.loading = None;
             match r {
-                Ok(p) => self.parts = Some(Arc::new(p)),
+                Ok((p, order)) => {
+                    if self.count == 0 && !order.is_empty() {
+                        // Kırpılmış klipler tam uzunluğuyla girer; uzunlarsa az kliple başlanır
+                        let secs: f64 = order.iter().take(10).map(|o| &p[o.0]).map(|p| if p.trimmed() { p.edit.duration() } else { 6.0 }).sum();
+                        self.count = if secs > 180.0 { 5 } else { 10 };
+                    }
+                    self.order = order;
+                    self.parts = Some(Arc::new(p));
+                }
                 Err(e) => self.err = Some(e),
             }
         }
@@ -500,7 +548,7 @@ impl Montage {
         let new = self.sent.as_ref().is_none_or(|s| s.0 != self.look || s.1 != self.scenes || s.2 != self.touched);
         if new {
             if self.scenes.is_empty() || !self.touched && self.sent.as_ref().is_some_and(|s| s.0.style != self.look.style || s.0.music != self.look.music || s.2) {
-                self.scenes = suggest(&parts, &self.look, heard.as_deref(), self.length);
+                self.scenes = suggest(&parts, &self.chosen(), &self.look, heard.as_deref(), self.length);
             }
             self.plan = Arc::new(Plan::new(&parts, &self.look, heard.as_deref(), &self.scenes));
             self.sel = self.sel.min(self.scenes.len() - 1);
@@ -631,7 +679,7 @@ impl Montage {
             ui.horizontal_centered(|ui| {
                 close |= button(ui, ic::BACK, tr!("Klipler", "Clips"), None, true).on_hover_text(tr!("Kliplere dön (Esc); sahneler kaybolmaz", "Back to clips (Esc); your scenes are kept")).clicked();
                 ui.add_space(6.0);
-                ui.label(strong(tr!("Montaj", "Montage"), 16.0));
+                ui.label(strong(if self.known.is_empty() { tr!("Montaj", "Montage") } else { tr!("Haftanın en iyileri", "Best of the week") }, 16.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ok = self.ready() && app.job.is_none() && !self.name.trim().is_empty();
                     if button(ui, ic::SAVE, tr!("Montajı oluştur", "Create montage"), Some(ACCENT), ok).on_hover_text(tr!("Önizlemede gördüğünü video dosyası yapar", "Turns what you see in the preview into a video file")).clicked() {
@@ -706,7 +754,7 @@ impl Montage {
             p.rect_filled(b.expand(16.0), 12, Color32::from_black_alpha(200));
             p.galley(b.min, g, TEXT);
         } else if let Some((pr, _)) = &self.loading {
-            wait(tr!("Kliplerin iyi anları aranıyor", "Looking for the best moments"), Some(pr.permille.load(Relaxed) as f32 / 1000.0));
+            wait(if self.known.is_empty() { tr!("Kliplerin iyi anları aranıyor", "Looking for the best moments") } else { tr!("Haftanın klipleri inceleniyor", "Going through this week's clips") }, Some(pr.permille.load(Relaxed) as f32 / 1000.0));
         } else if self.hearing.is_some() {
             wait(tr!("Müziğin ritmi bulunuyor", "Finding the beat of the music"), None);
         } else if self.view.as_ref().is_some_and(|v| v.s.busy.load(Acquire)) {
@@ -790,7 +838,9 @@ impl Montage {
         }
         if !self.scrub {
             self.thumbs.insert(k, None);
-            let _ = self.want.as_ref()?.send((k, parts[s.clip].path.clone(), s.at));
+            let p = &parts[s.clip];
+            // Klibin tam sonunda kare yoktur
+            let _ = self.want.as_ref()?.send((k, p.path.clone(), s.at.min(p.info.duration - 0.15).max(0.0)));
         }
         None
     }
@@ -861,6 +911,8 @@ impl Montage {
                 }
                 if self.moving.is_none() {
                     let name = self.parts.as_ref().map(|c| c[s.clip].path.file_stem().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
+                    let why = self.why(s.clip);
+                    let name = if why.is_empty() { name } else { format!("{name}\n{why}") };
                     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(trf!("{name}\nTıkla: izle · Sürükle: yerini değiştir", "{name}\nClick: watch · Drag: move"));
                 }
             }
@@ -906,6 +958,12 @@ impl Montage {
             }
             if button(ui, ic::DELETE, tr!("Çıkar", "Remove"), None, self.scenes.len() > 1).on_hover_text(tr!("Sahneyi montajdan çıkar (Delete); klip silinmez", "Remove the scene from the montage (Delete); the clip is not deleted")).clicked() {
                 self.remove(app);
+            }
+            let why = self.why(s.clip);
+            if !why.is_empty() {
+                ui.add_space(6.0);
+                ui.label(icon(ic::STAR_ON, 13.0).color(GOLD));
+                ui.label(dim(why)).on_hover_text(tr!("Bu klip neden seçildi", "Why this clip was picked"));
             }
         });
         ui.add_space(2.0);
@@ -986,13 +1044,25 @@ impl Montage {
             if pick {
                 app.pick(Pick::Music);
             }
+            let mut again = false;
+            if self.order.len() > 5 {
+                head(ui, tr!("Kaç klip girsin", "How many clips"));
+                let all = self.order.len();
+                let text: Vec<(usize, String)> = [5, 10, 20].into_iter().filter(|n| *n == 5 || all > *n / 2).map(|n| (n, n.min(all).to_string())).collect();
+                let v: Vec<(usize, &str)> = text.iter().map(|t| (t.0, t.1.as_str())).collect();
+                again = segmented(ui, &mut self.count, &v);
+                ui.label(dim(trf!("Son 7 günün {} klibi arasından", "Out of {} clips from the last 7 days", self.known.len())));
+            }
             // Kırpılmış klipler hep tam uzunluğuyla girer
-            if self.parts.as_ref().is_some_and(|p| p.iter().all(Part::trimmed)) {
+            if self.parts.as_ref().is_some_and(|p| self.chosen().iter().all(|&i| p[i].trimmed())) {
                 self.length = 0;
             } else if {
                 head(ui, tr!("Uzunluk", "Length"));
                 segmented(ui, &mut self.length, &[(0, tr!("Otomatik", "Auto")), (15, tr!("15 sn", "15 sec")), (30, tr!("30 sn", "30 sec")), (60, tr!("1 dk", "1 min"))])
             } {
+                again = true;
+            }
+            if again {
                 // Yeni uzunluk sahneleri baştan seçtirir; geri alınabilir
                 self.touched = false;
                 if let Some(s) = &mut self.sent {
@@ -1021,13 +1091,78 @@ impl Montage {
 }
 
 impl App {
+    /// Son yedi günün klipleri, eskiden yeniye; bir oyun süzülmüşse yalnızca onunkiler
+    pub fn week(&self) -> Vec<usize> {
+        let since = SystemTime::now() - Duration::from_secs(7 * 86400);
+        let c = &self.lib.clips;
+        let made = tr!("Montaj", "Montage");
+        let mut v: Vec<usize> = (0..c.len()).filter(|&i| {
+            if c[i].time < since || c[i].game == made || !(self.filter.is_empty() || self.filter == made || c[i].game == self.filter) {
+                return false;
+            }
+            let secs: f64 = match self.meta.kept(&c[i].path) {
+                [] => c[i].dur,
+                k => k.iter().map(|s| s.1 - s.0).sum(),
+            };
+            (2.0..=600.0).contains(&secs)
+        }).collect();
+        v.sort_by_key(|&i| c[i].time);
+        v
+    }
+
+    /// Haftanın kliplerini inceletip en iyilerinden bir montaj önerir.
+    pub fn open_week(&mut self) {
+        const MOST: usize = 80;
+        let mut v = self.week();
+        // Çok klip varsa önce beğenilenler, sonra en yeniler incelenir
+        if v.len() > MOST {
+            let liked = |i: usize| { let m = self.meta.get(&self.lib.clips[i].path); m.fav || !m.shares.is_empty() || !m.kept().is_empty() };
+            v.sort_by_key(|&i| std::cmp::Reverse((liked(i), self.lib.clips[i].time)));
+            v.truncate(MOST);
+            v.sort_by_key(|&i| self.lib.clips[i].time);
+        }
+        if v.is_empty() {
+            return;
+        }
+        let clips: Vec<Picked> = v.iter().map(|&i| self.picked_clip(&self.lib.clips[i].path)).collect();
+        if self.montage.as_ref().is_none_or(|m| m.clips != clips || m.known.is_empty()) {
+            let known = v.iter().zip(&clips).map(|(&i, (_, draft, m))| {
+                let c = &self.lib.clips[i];
+                Known {
+                    stem: c.name.clone(),
+                    game: c.game.clone(),
+                    end: c.time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+                    dur: c.dur,
+                    fav: m.fav,
+                    shared: !m.shares.is_empty(),
+                    edited: draft.is_some() || !m.kept().is_empty() || !m.texts.is_empty() || !m.sounds.is_empty(),
+                    auto: c.auto,
+                }
+            }).collect();
+            let mut m = Montage::new(clips, self.montage.as_ref());
+            m.known = known;
+            m.look.title = tr!("Haftanın en iyileri", "Best of the week").into();
+            // Gülmeler duyulsun
+            m.look.voices = true;
+            m.length = 0;
+            m.name = format!("{} {}", m.look.title, &timestamp()[..10]);
+            self.montage = Some(m);
+        }
+        self.montage_open = true;
+    }
+
+    /// İzlenme ve açıklama montajı değiştirmez; onlar yüzünden baştan incelenmez
+    fn picked_clip(&self, p: &Path) -> Picked {
+        (p.into(), self.drafts.get(p).cloned(), Meta { seen: None, desc: String::new(), ..self.meta.get(p) })
+    }
+
     /// Seçilen kliplerle montaj ekranını açar; aynı klipler seçildiyse kaldığı yerden sürer.
     pub fn open_montage(&mut self) {
-        let clips: Vec<Picked> = self.picked.iter().flatten().map(|p| (p.clone(), self.drafts.get(p).cloned(), self.meta.get(p))).collect();
+        let clips: Vec<Picked> = self.picked.iter().flatten().map(|p| self.picked_clip(p)).collect();
         if clips.is_empty() {
             return;
         }
-        if self.montage.as_ref().is_none_or(|m| m.clips != clips) {
+        if self.montage.as_ref().is_none_or(|m| m.clips != clips || !m.known.is_empty()) {
             self.montage = Some(Montage::new(clips, self.montage.as_ref()));
         }
         self.montage_open = true;

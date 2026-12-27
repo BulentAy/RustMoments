@@ -1,6 +1,7 @@
 //! Kendini güncelleme: GitHub'daki son sürüme bakar, yenisi varsa indirip doğrular ve program dosyasının yerine koyar.
 //! Çalışan süreç eski sürümle sürer; servis boşta kalınca, arayüz kullanıcı isteyince yeniden başlar.
 use crate::discord::handle;
+use crate::install::retry;
 use crate::util::{cache_dir, log, Ctx, Res};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -100,14 +101,28 @@ fn get(url: &str, max: usize) -> Res<Vec<u8>> {
     }
 }
 
+/// Yerinden alınan eski sürümlerin adları. Servis oyun sürerken eski dosyayla çalışmaya devam eder;
+/// o sırada bir sürüm daha gelirse ilk ad hâlâ kilitlidir ve sıradaki kullanılır.
+fn leftovers(exe: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (0..20).map(|i| exe.with_extension(if i == 0 { "eski".to_string() } else { format!("eski{i}") }))
+}
+
+/// Önceki güncellemelerin artık çalışmayan dosyalarını siler.
+pub fn clean(exe: &Path) {
+    for f in leftovers(exe) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 /// Yeni dosyayı yerine koyar. Çalışan dosya silinemez ama taşınabilir; olmazsa eskisi geri gelir.
 fn swap(exe: &Path, data: &[u8]) -> Res<()> {
     let new = exe.with_extension("yeni");
-    let old = exe.with_extension("eski");
-    let _ = std::fs::remove_file(&old);
+    clean(exe);
+    let old = leftovers(exe).find(|f| !f.exists()).ok_or(tr!("eski sürümler silinemedi; bilgisayarı yeniden başlat", "could not remove the old versions; restart your PC"))?;
     std::fs::write(&new, data).ctx(tr!("yeni sürüm yazılamadı", "could not write the new version"))?;
-    let r = std::fs::rename(exe, &old).and_then(|_| {
-        std::fs::rename(&new, exe).inspect_err(|_| {
+    // Virüs tarayıcısı yeni yazılan dosyayı kısa süre tutabilir
+    let r = retry(|| std::fs::rename(exe, &old)).and_then(|_| {
+        retry(|| std::fs::rename(&new, exe)).inspect_err(|_| {
             let _ = std::fs::rename(&old, exe);
         })
     });
@@ -175,7 +190,7 @@ pub fn start() {
     }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(if cfg!(feature = "uitest") { 1 } else { 15 }));
-        let _ = std::fs::remove_file(exe.with_extension("eski"));
+        clean(&exe);
         loop {
             if crate::config::Config::load().auto_update {
                 if let Err(e) = check() {
@@ -253,6 +268,39 @@ mod tests {
         let _ = std::fs::remove_file(note(&exe));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Arka plandaki servis eski sürümle çalışırken üst üste iki güncelleme
+    #[test]
+    fn updates_while_older_copies_run() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("rustmoment-ustuste-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("RustMoment.exe");
+        let real = std::fs::read(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\PING.EXE")).unwrap();
+        let start = || std::process::Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+        std::fs::write(&exe, &real).unwrap();
+        let mut running = vec![];
+        let mut results = vec![];
+        for _ in 0..3 {
+            running.push(start());
+            results.push(swap(&exe, &real));
+        }
+        let kept = leftovers(&exe).filter(|f| f.exists()).count();
+        for c in &mut running {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let gone = retry(|| {
+            clean(&exe);
+            if leftovers(&exe).any(|f| f.exists()) { Err(std::io::ErrorKind::PermissionDenied.into()) } else { Ok(()) }
+        });
+        let left = std::fs::read(&exe).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(results, vec![Ok(()); 3]);
+        assert_eq!(kept, 3);
+        assert!(gone.is_ok() && left == real);
+    }
+
     #[test]
     fn refuses_plain_http() {
         assert!(get("http://example.com/a", 10).is_err());

@@ -137,7 +137,7 @@ fn close_running() {
 }
 
 /// Süreç kapanır kapanmaz dosya kilidi kalkmayabilir.
-fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     for _ in 0..30 {
         if f().is_ok() {
             return Ok(());
@@ -280,6 +280,7 @@ pub fn uninstall() -> Res<()> {
     }
     // Küçük resimler ve tampon; yeniden üretilebilir
     let _ = std::fs::remove_dir_all(cache_dir());
+    crate::update::clean(&me);
     // Çalışan dosya silinemez ama taşınabilir
     let _ = std::fs::rename(&me, std::env::temp_dir().join(format!("RustMoments-kaldirildi-{}.exe", std::process::id())));
     let _ = std::env::set_current_dir(std::env::temp_dir());

@@ -60,6 +60,7 @@ Play as usual, press a key when something great happens, and the last moments ar
 
 ### Montage
 
+- **Best of the week:** one click picks the best clips of the last 7 days, based on your favorites, shares, laughter and action, and puts them together.
 - Pick some clips and RustMoments finds the most active moments and puts them together.
 - Watch the result live before saving. Reorder, replace or remove any scene.
 - Add your own music, and the cuts follow the beat.
