@@ -223,7 +223,13 @@ impl Dev {
 
     /// Fare kapalıysa ya da uyuyorsa `None`
     fn battery(&self) -> Option<(u8, bool)> {
-        battery(self.ask(&[BATTERY]).ok()??[1])
+        // Fare kaydettikten sonra ilk soruya boş (0) yanıt verir; ikincisi doğrudur
+        (0..3).find_map(|i| {
+            if i > 0 {
+                std::thread::sleep(GAP);
+            }
+            battery(self.ask(&[BATTERY]).ok()??[1])
+        })
     }
 
     /// Yanıt gelene dek gönderir; bütün komutlar yinelenince aynı sonucu verir.
@@ -303,15 +309,22 @@ impl Worker {
     }
 }
 
+/// Süren bir hatada farenin hafızasına durmadan yazılmasın: 5 sn, 10 sn, … en çok 10 dk
+fn pause(fails: u32) -> Duration {
+    (EVERY * 2u32.pow(fails.saturating_sub(1).min(7))).min(Duration::from_secs(600))
+}
+
 fn work(mut cfg: MouseConfig, rx: Receiver<MouseConfig>) {
     let mut done = Done::load();
     // Işıkları gönderilmiş (açık) farenin yolu ve gönderme anı
     let mut lit = None;
     let mut stored = true;
+    let mut fails = 0;
     loop {
         let was = done.clone();
         if cfg.on {
             done.error = step(&cfg, &mut done.applied, &mut lit).err().unwrap_or_default();
+            fails = if done.error.is_empty() { 0 } else { fails + 1 };
         } else {
             // Yönetilmezken fareyi başka program değiştirebilir; açılınca hepsi yeniden yazılır
             (done, lit) = (Done::default(), None);
@@ -322,9 +335,12 @@ fn work(mut cfg: MouseConfig, rx: Receiver<MouseConfig>) {
             }
             stored = done.save();
         }
-        let next = if cfg.on { rx.recv_timeout(EVERY) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let next = if cfg.on { rx.recv_timeout(pause(fails)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match next {
-            Ok(c) => cfg = rx.try_iter().last().unwrap_or(c),
+            Ok(c) => {
+                cfg = rx.try_iter().last().unwrap_or(c);
+                fails = 0;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -444,6 +460,11 @@ mod tests {
         let r = MouseConfig { light: Light::Rainbow, react: true, react_color: [9, 8, 7], ..cfg() };
         assert_eq!(lights(&r), [vec![0x22, 0xFF], vec![0x26, 1, 0, 9, 8, 7]]);
         assert!(lights(&MouseConfig { light: Light::Off, ..cfg() })[..3].iter().all(|c| c[3..] == [0; 3]));
+    }
+
+    #[test]
+    fn backs_off_on_errors() {
+        assert_eq!([0, 1, 2, 3, 8, 99].map(|n| pause(n).as_secs()), [5, 5, 10, 20, 600, 600]);
     }
 
     #[test]
