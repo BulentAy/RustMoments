@@ -219,12 +219,12 @@ fn process_client(pid: u32, include: bool) -> Res<IAudioClient> {
         });
         let (tx, rx) = mpsc::sync_channel(1);
         let h: IActivateAudioInterfaceCompletionHandler = Done(tx).into();
-        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &h).ctx("süreç sesi")?;
-        rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "süreç sesi zaman aşımı".to_string())?;
+        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &h).ctx(tr!("süreç sesi", "app audio"))?;
+        rx.recv_timeout(Duration::from_secs(3)).map_err(|_| tr!("süreç sesi zaman aşımı", "app audio timed out").to_string())?;
         let (mut hr, mut unk): (windows::core::HRESULT, Option<IUnknown>) = (Default::default(), None);
-        op.GetActivateResult(&mut hr, &mut unk).ctx("süreç sesi")?;
-        hr.ok().ctx("süreç sesi")?;
-        unk.ok_or("süreç sesi")?.cast().ctx("süreç sesi")
+        op.GetActivateResult(&mut hr, &mut unk).ctx(tr!("süreç sesi", "app audio"))?;
+        hr.ok().ctx(tr!("süreç sesi", "app audio"))?;
+        unk.ok_or(tr!("süreç sesi", "app audio"))?.cast().ctx(tr!("süreç sesi", "app audio"))
     }
 }
 
@@ -248,22 +248,22 @@ impl Stream {
                 Src::Include(p) => (process_client(*p, true)?, true),
                 Src::Exclude(p) => (process_client(*p, false)?, true),
                 Src::System => {
-                    let d = enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole)).ctx("ses çıkışı yok")?;
-                    (d.Activate::<IAudioClient>(CLSCTX_ALL, None).ctx("ses çıkışı")?, true)
+                    let d = enumerator().and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole)).ctx(tr!("ses çıkışı yok", "no audio output"))?;
+                    (d.Activate::<IAudioClient>(CLSCTX_ALL, None).ctx(tr!("ses çıkışı", "audio output"))?, true)
                 }
                 Src::Speaker(id) => {
                     // Bağlı değilse başka aygıta geçilmez; takılınca kendiliğinden bağlanılır
-                    let d = enumerator().and_then(|e| e.GetDevice(&HSTRING::from(id.as_str()))).ctx("hoparlör bulunamadı")?;
-                    (d.Activate::<IAudioClient>(CLSCTX_ALL, None).ctx("hoparlör bağlı değil")?, true)
+                    let d = enumerator().and_then(|e| e.GetDevice(&HSTRING::from(id.as_str()))).ctx(tr!("hoparlör bulunamadı", "speaker not found"))?;
+                    (d.Activate::<IAudioClient>(CLSCTX_ALL, None).ctx(tr!("hoparlör bağlı değil", "the speaker is not connected"))?, true)
                 }
                 Src::Mic(id) => {
-                    let e = enumerator().ctx("ses")?;
+                    let e = enumerator().ctx(tr!("ses", "audio"))?;
                     let d = if id.is_empty() { None } else { e.GetDevice(&HSTRING::from(id.as_str())).ok() };
                     let d = match d {
                         Some(d) if d.GetState().map(|s| s == DEVICE_STATE_ACTIVE).unwrap_or(false) => d,
-                        _ => e.GetDefaultAudioEndpoint(eCapture, eConsole).ctx("mikrofon bulunamadı")?,
+                        _ => e.GetDefaultAudioEndpoint(eCapture, eConsole).ctx(tr!("mikrofon bulunamadı", "microphone not found"))?,
                     };
-                    (d.Activate::<IAudioClient>(CLSCTX_ALL, None).ctx("mikrofon")?, false)
+                    (d.Activate::<IAudioClient>(CLSCTX_ALL, None).ctx(tr!("mikrofon", "microphone"))?, false)
                 }
             };
             let mut f = format_f32();
@@ -281,9 +281,9 @@ impl Stream {
                 }
             }
             let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &f, None).ctx("ses akışı açılamadı")?;
-            let cap: IAudioCaptureClient = client.GetService().ctx("ses akışı")?;
-            client.Start().ctx("ses akışı")?;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &f, None).ctx(tr!("ses akışı açılamadı", "could not open the audio stream"))?;
+            let cap: IAudioCaptureClient = client.GetService().ctx(tr!("ses akışı", "audio stream"))?;
+            client.Start().ctx(tr!("ses akışı", "audio stream"))?;
             Ok(Self { client, cap, channels: f.nChannels as usize })
         }
     }
@@ -291,9 +291,9 @@ impl Stream {
     /// Bekleyen paketleri verir: (örnekler, kanal sayısı, QPC zamanı)
     pub fn read(&mut self, f: &mut dyn FnMut(&[f32], usize, i64)) -> Res<()> {
         unsafe {
-            while self.cap.GetNextPacketSize().ctx("ses cihazı")? > 0 {
+            while self.cap.GetNextPacketSize().ctx(tr!("ses cihazı", "audio device"))? > 0 {
                 let (mut p, mut n, mut fl, mut qpc) = (std::ptr::null_mut(), 0u32, 0u32, 0u64);
-                self.cap.GetBuffer(&mut p, &mut n, &mut fl, None, Some(&mut qpc)).ctx("ses cihazı")?;
+                self.cap.GetBuffer(&mut p, &mut n, &mut fl, None, Some(&mut qpc)).ctx(tr!("ses cihazı", "audio device"))?;
                 let len = n as usize * self.channels;
                 let t = if qpc == 0 || fl & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 { now_100ns() - n as i64 * 10_000_000 / RATE } else { qpc as i64 };
                 if fl & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null() {
@@ -301,7 +301,7 @@ impl Stream {
                 } else {
                     f(std::slice::from_raw_parts(p as *const f32, len), self.channels, t);
                 }
-                self.cap.ReleaseBuffer(n).ctx("ses cihazı")?;
+                self.cap.ReleaseBuffer(n).ctx(tr!("ses cihazı", "audio device"))?;
             }
             Ok(())
         }
@@ -475,7 +475,7 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stat
     let mut fake = std::env::var_os("RUSTMOMENT_SOHBET").map(|p| crate::media::decode::AudioReader::open_any(std::path::Path::new(&p))).transpose()?;
     let mut got = Queue::default();
     let (feeds, rx) = mpsc::channel();
-    let reader = std::thread::Builder::new().name("ses okuyucu".into()).spawn(move || pump(rx)).ctx("ses")?;
+    let reader = std::thread::Builder::new().name(tr!("ses okuyucu", "audio reader").into()).spawn(move || pump(rx)).ctx(tr!("ses", "audio"))?;
 
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(TICK);
@@ -484,7 +484,7 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stat
             gen = live.gen();
             cfg = live.get();
             if react.is_some() != cfg.auto_clip {
-                react = cfg.auto_clip.then(React::new);
+                react = cfg.auto_clip.then(React::resume);
             }
             for s in &mut ss {
                 s.volume = match s.ch {
@@ -546,7 +546,7 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stat
                                 let (a, b) = if l < r * 0.01 { (0.0, 1.0) } else if r < l * 0.01 { (1.0, 0.0) } else { (0.5, 0.5) };
                                 mono.extend(d.chunks_exact(2).map(|x| x[0] * a + x[1] * b));
                             }
-                            if let Some(r) = &mut react {
+                            if let Some(r) = react.as_mut().filter(|_| cfg.auto_from != 2) {
                                 r.mic(&mono);
                             }
                             wet.clear();
@@ -586,7 +586,7 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stat
                     stem.fill(0.0);
                     f.mix(pos, &mut stem, 1.0)?;
                 }
-                if let (Some(r), Channel::Chat | Channel::Speaker { chat: true, .. }) = (&mut react, &s.ch) {
+                if let (Some(r), Channel::Chat | Channel::Speaker { chat: true, .. }) = (react.as_mut().filter(|_| cfg.auto_from != 1), &s.ch) {
                     r.chat(&stem);
                 }
                 mix.iter_mut().zip(&stem).for_each(|(m, x)| *m += x);
@@ -608,6 +608,9 @@ pub fn run(channels: Vec<Channel>, sink: Arc<Mutex<Sink>>, live: Arc<Live>, stat
             mix_enc.encode(&mix, pts, &mut |d, t| sink.lock().unwrap().audio(1, d, t))?;
             pos += FRAME as i64;
         }
+    }
+    if let Some(r) = react {
+        r.keep();
     }
     drop(feeds);
     let _ = reader.join();

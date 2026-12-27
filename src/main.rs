@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-use rustmoment::{daemon, install, ipc, ui, util};
+use rustmoments::{config, daemon, install, ipc, trf, ui, util};
 
 fn main() {
     unsafe {
@@ -18,7 +18,8 @@ fn main() {
             // Normal açılış: kayıt servisi yoksa başlat, sonra arayüzü göster
             if ipc::daemon_window().is_none() {
                 if let Err(e) = util::spawn_self(&["--daemon"]) {
-                    daemon::toast::message_box(&format!("Kayıt servisi başlatılamadı: {e}"));
+                    config::Config::load();
+                    daemon::toast::message_box(&trf!("Kayıt servisi başlatılamadı: {e}", "Could not start the recording service: {e}"));
                 }
             }
             ui::run()

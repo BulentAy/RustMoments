@@ -1,20 +1,20 @@
 [package]
-name = "rustmoment"
-version = "0.7.0"
+name = "rustmoments"
+version = "0.7.1"
 edition = "2021"
-default-run = "RustMoment"
+default-run = "RustMoments"
 description = "Düşük CPU/RAM kullanan oyun klip kaydedici"
 
 [lib]
-name = "rustmoment"
+name = "rustmoments"
 path = "src/lib.rs"
 
 [[bin]]
-name = "RustMoment"
+name = "RustMoments"
 path = "src/main.rs"
 
 [[bin]]
-name = "RustMoment-Setup"
+name = "RustMoments-Setup"
 path = "src/setup.rs"
 required-features = ["setup"]
 
@@ -39,7 +39,7 @@ features = [
   "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_ProcessStatus",
   "Win32_System_Registry", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
   "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
-  "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties",
+  "Win32_Devices_Display", "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties",
 ]
 
 [features]

@@ -2,8 +2,10 @@
 use crate::engine::gpu::srv;
 use crate::engine::gpu::{Converter, Gpu};
 use crate::engine::render::Renderer;
-use crate::media::decode::{AudioReader, Frame, VideoReader};
+use crate::media::decode::{Frame, VideoReader};
 use crate::media::mp4::Info;
+use crate::media::sfx::{Mixer, Sound, What};
+use crate::media::voice::{Track, Voice};
 use crate::util::{log, Res};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicBool, AtomicU64, Ordering::*};
@@ -24,8 +26,9 @@ struct Cmd {
 #[derive(Clone, Default, PartialEq)]
 pub struct Mix {
     pub segments: Vec<(f64, f64)>,
-    /// (dosyadaki kanal, kazanç)
-    pub tracks: Vec<(usize, f32)>,
+    /// (dosyadaki kanal, kazanç, ses değişikliği)
+    pub tracks: Vec<(usize, f32, Voice)>,
+    pub sounds: Vec<Sound>,
 }
 
 struct Shared {
@@ -82,7 +85,7 @@ impl Player {
             ctx: ctx.clone(),
         });
         let w = Worker { s: s.clone(), gpu: gpu.clone(), rd, cur: None, conv: None, tex, size, path: path.into(), half: 0.5 / info.fps.max(1.0) as f64 };
-        let th = std::thread::Builder::new().name("oynatıcı".into()).spawn(move || w.run()).map_err(|e| e.to_string())?;
+        let th = std::thread::Builder::new().name(tr!("oynatıcı", "player").into()).spawn(move || w.run()).map_err(|e| e.to_string())?;
         Ok(Self { s, info, srv, th: Some(th) })
     }
     pub fn pos(&self) -> f64 {
@@ -259,7 +262,7 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let audio = {
-            let (p, m, sg, st, sh) = (self.path.clone(), mix.tracks.clone(), segs.clone(), stop.clone(), self.s.clone());
+            let (p, m, sg, st, sh) = (self.path.clone(), mix, segs.clone(), stop.clone(), self.s.clone());
             std::thread::spawn(move || {
                 if let Err(e) = audio(&p, &m, &sg, &st, &sh.gain, &tx) {
                     log(&format!("önizleme sesi: {e}"));
@@ -317,21 +320,28 @@ impl Worker {
     }
 }
 
-fn audio(path: &Path, tracks: &[(usize, f32)], segs: &[(f64, f64)], stop: &AtomicBool, gain: &AtomicU32, ready: &mpsc::Sender<Instant>) -> Res<()> {
+fn audio(path: &Path, mix: &Mix, segs: &[(f64, f64)], stop: &AtomicBool, gain: &AtomicU32, ready: &mpsc::Sender<Instant>) -> Res<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut rs = vec![];
-    for (i, g) in tracks.iter().filter(|t| t.1 > 0.0) {
-        rs.push((AudioReader::open(path, *i)?, *g));
+    for (i, g, v) in mix.tracks.iter().filter(|t| t.1 > 0.0) {
+        rs.push(Track::open(path, *i, *g, *v)?);
     }
-    if rs.is_empty() {
+    // Açılamayan bir efekt klibin kendi sesini susturmasın
+    let sounds: Vec<_> = mix.sounds.iter().filter(|s| s.what.pcm().map_err(|e| log(&e)).is_ok()).cloned().collect();
+    let mut fx = Mixer::new(&sounds, segs, &mix.segments)?;
+    if rs.is_empty() && fx.is_empty() {
         let _ = ready.send(Instant::now());
         return Ok(());
     }
     let rs = std::cell::RefCell::new(rs);
-    let seek = &mut |t: f64| rs.borrow_mut().iter_mut().try_for_each(|r| r.0.seek(t));
-    let fill = &mut |p: i64, buf: &mut [f32]| rs.borrow_mut().iter_mut().try_for_each(|(r, g)| r.mix(p, buf, *g).map(|_| ()));
+    let seek = &mut |t: f64| rs.borrow_mut().iter_mut().try_for_each(|r| r.seek(t));
+    let fill = &mut |p: i64, buf: &mut [f32]| {
+        rs.borrow_mut().iter_mut().try_for_each(|r| r.mix(p, buf))?;
+        fx.mix(buf);
+        Ok(())
+    };
     pump(segs, seek, fill, stop, gain, ready)
 }
 
@@ -385,6 +395,27 @@ pub(super) fn pump(segs: &[(f64, f64)], seek: &mut dyn FnMut(f64) -> Res<()>, fi
         std::thread::sleep(Duration::from_millis(15));
     }
     Ok(())
+}
+
+/// Tek bir efekti çalar; `stop` ile yarıda kesilir
+pub(super) fn once(what: &What, volume: f32, stop: Arc<AtomicBool>) -> Res<()> {
+    let pcm = what.pcm()?;
+    let secs = pcm.len() as f64 / 96000.0;
+    let (tx, _rx) = mpsc::channel();
+    let end = stop.clone();
+    std::thread::spawn(move || {
+        let from = Instant::now();
+        while from.elapsed().as_secs_f64() < secs + 0.4 && !end.load(Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        end.store(true, Release);
+    });
+    let fill = &mut |p: i64, buf: &mut [f32]| {
+        let k = p as usize * 2;
+        buf.iter_mut().zip(pcm.get(k..).unwrap_or(&[])).for_each(|(o, x)| *o = *x);
+        Ok(())
+    };
+    pump(&[(0.0, secs)], &mut |_| Ok(()), fill, &stop, &AtomicU32::new(volume.to_bits()), &tx)
 }
 
 #[cfg(test)]

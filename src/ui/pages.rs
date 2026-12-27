@@ -5,20 +5,23 @@ use super::mic::MicTest;
 use super::theme::*;
 use crate::config::{CaptureMode, Codec, Hotkey, MicConfig};
 use crate::daemon::detect;
+use crate::lang::Lang;
+use crate::monitors::{self, Monitor};
 use crate::engine::audio::{list_mics, list_speakers, Device, SpeakerMeter};
 use crate::engine::dsp::{eq_curve, EQ_FREQS};
 use crate::util::{fmt_size, fmt_time, reveal_in_explorer, shell_open};
 use egui::*;
+use std::path::PathBuf;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 fn ago(t: SystemTime) -> String {
     let s = t.elapsed().unwrap_or_default().as_secs();
     match s {
-        0..=59 => "az önce".into(),
-        60..=3599 => format!("{} dk önce", s / 60),
-        3600..=86399 => format!("{} saat önce", s / 3600),
-        _ => format!("{} gün önce", s / 86400),
+        0..=59 => tr!("az önce", "just now").into(),
+        60..=3599 => trf!("{} dk önce", "{} min ago", s / 60),
+        3600..=86399 => trf!("{} saat önce", "{} h ago", s / 3600),
+        _ => trf!("{} gün önce", "{} d ago", s / 86400),
     }
 }
 
@@ -84,7 +87,7 @@ fn scroll<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
             Frame::NONE
                 .inner_margin(Margin { right: 14, bottom: 28, ..Margin::ZERO })
                 .show(ui, |ui| {
-                    ui.set_max_width(980.0);
+                    ui.set_max_width(ui.available_width().min(980.0));
                     ui.spacing_mut().item_spacing.y = 14.0;
                     f(ui)
                 })
@@ -98,27 +101,30 @@ impl App {
     pub fn clips_page(&mut self, ui: &mut Ui) {
         appear(ui, 0.0, |ui| {
             ui.horizontal(|ui| {
-                ui.label(strong("Klipler", 26.0));
+                ui.label(strong(tr!("Klipler", "Clips"), 26.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.0);
-                    if icon_button(ui, ic::FOLDER, "Klasörü aç", true).clicked() {
+                    if icon_button(ui, ic::FOLDER, tr!("Klasörü aç", "Open folder"), true).clicked() {
                         let _ = std::fs::create_dir_all(&self.cfg.clips_dir);
                         shell_open(&self.cfg.clips_dir);
                     }
-                    if icon_button(ui, ic::REFRESH, "Yenile", true).clicked() {
+                    if icon_button(ui, ic::REFRESH, tr!("Yenile", "Refresh"), true).clicked() {
                         self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
                         new_scene(ui.ctx());
                     }
-                    ComboBox::from_id_salt("sira").width(120.0).selected_text(["En yeni", "En eski", "En uzun", "En büyük"][self.sort]).show_ui(ui, |ui| {
-                        for (i, t) in ["En yeni", "En eski", "En uzun", "En büyük"].iter().enumerate() {
+                    ComboBox::from_id_salt("sira").width(120.0).selected_text([tr!("En yeni", "Newest"), tr!("En eski", "Oldest"), tr!("En uzun", "Longest"), tr!("En büyük", "Largest")][self.sort]).show_ui(ui, |ui| {
+                        for (i, t) in [tr!("En yeni", "Newest"), tr!("En eski", "Oldest"), tr!("En uzun", "Longest"), tr!("En büyük", "Largest")].iter().enumerate() {
                             ui.selectable_value(&mut self.sort, i, *t);
                         }
                     });
                     let on = self.picked.is_some();
-                    if button(ui, ic::FILM, "Montaj", on.then_some(ACCENT), !self.lib.clips.is_empty()).on_hover_text("Klipleri seç, tek bir videoda birleşsinler").clicked() {
+                    if button(ui, ic::FILM, tr!("Montaj", "Montage"), None, !self.lib.clips.is_empty()).on_hover_text(tr!("Klipleri seç, tek bir videoda birleşsinler", "Pick clips and combine them into one video")).clicked() {
+                        self.picked.get_or_insert_default();
+                    }
+                    if button(ui, ic::CHECK, tr!("Seç", "Select"), on.then_some(ACCENT), !self.lib.clips.is_empty()).on_hover_text(tr!("Birden fazla klip seç: toplu sil ya da montaj yap", "Select several clips to delete them or make a montage")).clicked() {
                         self.picked = if on { None } else { Some(vec![]) };
                     }
-                    let r = ui.add(TextEdit::singleline(&mut self.search).hint_text("Klip ara").desired_width(200.0).margin(Margin { left: 34, right: 10, top: 9, bottom: 9 }));
+                    let r = ui.add(TextEdit::singleline(&mut self.search).hint_text(tr!("Klip ara", "Search clips")).desired_width(200.0).margin(Margin { left: 34, right: 10, top: 9, bottom: 9 }));
                     ui.painter().text(r.rect.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, ic::SEARCH, FontId::new(13.0, icons()), if r.has_focus() { TEXT } else { DIM });
                 });
             });
@@ -239,41 +245,45 @@ impl App {
                                 let mut b = ui.new_child(UiBuilder::new().id_salt(&c.path).max_rect(Rect::from_min_size(img.min + vec2(10.0, 8.0), vec2(cw - 20.0, 38.0))).layout(Layout::right_to_left(Align::Center)));
                                 b.multiply_opacity(h);
                                 b.spacing_mut().item_spacing.x = 6.0;
-                                if button(&mut b, ic::DELETE, "", None, true).on_hover_text("Sil").clicked() {
-                                    self.dialog = Some(Dialog::Delete(c.path.clone()));
+                                if button(&mut b, ic::DELETE, "", None, true).on_hover_text(tr!("Sil", "Delete")).clicked() {
+                                    self.dialog = Some(Dialog::Delete(vec![c.path.clone()]));
                                 }
-                                if button(&mut b, ic::SHARE, "", Some(ACCENT), true).on_hover_text("Discord'da paylaş").clicked() {
+                                if button(&mut b, ic::SHARE, "", Some(ACCENT), true).on_hover_text(tr!("Discord'da paylaş", "Share on Discord")).clicked() {
                                     self.share_clip(&c.path, c.dur);
                                 }
                             }
                         });
                         menu(Popup::context_menu(&resp), 210.0, |ui| {
-                            if menu_item(ui, ic::CUT, "Düzenle", None, true) {
+                            if menu_item(ui, ic::CUT, tr!("Düzenle", "Edit"), None, true) {
                                 new_scene(&ctx);
                                 self.open_editor(c);
                             }
-                            if menu_item(ui, ic::SHARE, "Discord'da paylaş", None, true) {
+                            if menu_item(ui, ic::SHARE, tr!("Discord'da paylaş", "Share on Discord"), None, true) {
                                 self.share_clip(&c.path, c.dur);
                             }
-                            if menu_item(ui, ic::FILM, if self.picked.as_ref().is_some_and(|v| v.contains(&c.path)) { "Montajdan çıkar" } else { "Montaj için seç" }, None, true) {
+                            if menu_item(ui, ic::CHECK, if self.picked.as_ref().is_some_and(|v| v.contains(&c.path)) { tr!("Seçimden çıkar", "Deselect") } else { tr!("Seç", "Select") }, None, true) {
                                 self.toggle_pick(&c.path);
                             }
-                            if menu_item(ui, ic::EDIT, "Yeniden adlandır", None, true) {
+                            if menu_item(ui, ic::EDIT, tr!("Yeniden adlandır", "Rename"), None, true) {
                                 self.dialog = Some(Dialog::Rename { path: c.path.clone(), name: c.name.clone() });
                             }
-                            if menu_item(ui, ic::STAR, if self.meta.fav(&c.path) { "Favorilerden çıkar" } else { "Favorilere ekle" }, None, true) {
+                            if menu_item(ui, ic::STAR, if self.meta.fav(&c.path) { tr!("Favorilerden çıkar", "Remove from favorites") } else { tr!("Favorilere ekle", "Add to favorites") }, None, true) {
                                 self.meta.edit(&c.path, |m| m.fav = !m.fav);
                             }
-                            if menu_item(ui, ic::FOLDER, "Klasörde göster", None, true) {
+                            if menu_item(ui, ic::FOLDER, tr!("Klasörde göster", "Show in folder"), None, true) {
                                 reveal_in_explorer(&c.path);
                             }
                             menu_line(ui);
-                            if menu_item(ui, ic::DELETE, "Sil", Some(RED), true) {
-                                self.dialog = Some(Dialog::Delete(c.path.clone()));
+                            if menu_item(ui, ic::DELETE, tr!("Sil", "Delete"), Some(RED), true) {
+                                self.dialog = Some(Dialog::Delete(vec![c.path.clone()]));
                             }
                         });
                         if resp.clicked() && self.dialog.is_none() && (self.picked.is_some() || ctx.input(|i| i.modifiers.command)) {
-                            self.toggle_pick(&c.path);
+                            if self.picked.is_some() && ctx.input(|i| i.modifiers.shift) {
+                                self.pick_range(&c.path);
+                            } else {
+                                self.toggle_pick(&c.path);
+                            }
                         } else if resp.clicked() && self.dialog.is_none() {
                             new_scene(&ctx);
                             self.open_editor(c);
@@ -283,24 +293,41 @@ impl App {
             }
         });
         middle_scroll(ui, &mut out);
-        self.pick_bar(ui.ctx(), ui.max_rect());
+        self.pick_bar(ui.ctx(), ui.max_rect(), &list);
     }
 
-    /// Montaj seçimi açıkken altta duran çubuk
-    fn pick_bar(&mut self, ctx: &Context, page: Rect) {
-        let Some(n) = self.picked.as_ref().map(Vec::len) else { return };
-        let (mut go, mut stop) = (false, self.dialog.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)));
+    /// Seçim açıkken altta duran çubuk; `list` şu an görünen klipler
+    fn pick_bar(&mut self, ctx: &Context, page: Rect, list: &[usize]) {
+        const MOST: usize = 40;
+        let Some(picked) = &self.picked else { return };
+        let n = picked.len();
+        let size: u64 = self.lib.clips.iter().filter(|c| picked.contains(&c.path)).map(|c| c.size).sum();
+        let rest: Vec<PathBuf> = list.iter().map(|&i| &self.lib.clips[i].path).filter(|p| !picked.contains(p)).cloned().collect();
+        let free = self.dialog.is_none() && !ctx.wants_keyboard_input();
+        let mut del = n > 0 && free && ctx.input(|i| i.key_pressed(Key::Delete));
+        let (mut all, mut go, mut stop) = (false, false, self.dialog.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)));
         Area::new(Id::new("montaj-cubugu")).order(Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(page.center_bottom() - vec2(0.0, 18.0)).show(ctx, |ui| {
             Frame::NONE.fill(SIDE).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(14).inner_margin(Margin::symmetric(16, 10)).shadow(epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(120) }).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(strong(if n == 0 { "Montaja girecek klipleri tıkla".into() } else { format!("{n} klip seçildi") }, 14.5));
+                    ui.label(strong(if n == 0 { tr!("Klipleri tıklayarak seç", "Click clips to select them").into() } else { trf!("{n} klip seçildi · {}", "Selected: {n} · {}", fmt_size(size)) }, 14.5));
                     ui.add_space(10.0);
-                    stop |= button(ui, "", "Vazgeç", None, true).clicked();
-                    go = button(ui, ic::FILM, "Montaj yap", Some(ACCENT), n > 0).clicked();
+                    all = button(ui, "", if rest.is_empty() { tr!("Seçimi temizle", "Clear selection") } else { tr!("Tümünü seç", "Select all") }, None, true).clicked();
+                    stop |= button(ui, "", tr!("Vazgeç", "Cancel"), None, true).clicked();
+                    go = button(ui, ic::FILM, tr!("Montaj yap", "Make montage"), None, (1..=MOST).contains(&n)).on_disabled_hover_text(if n > MOST { tr!("Bir montaja en çok 40 klip girer", "A montage can have up to 40 clips") } else { tr!("Önce klip seç", "Select a clip first") }).clicked();
+                    del |= button(ui, ic::DELETE, tr!("Sil", "Delete"), Some(RED), n > 0).clicked();
                 });
             });
         });
-        if go {
+        if del {
+            self.dialog = self.picked.clone().map(Dialog::Delete);
+        } else if all {
+            let v = self.picked.get_or_insert_default();
+            if rest.is_empty() {
+                v.clear();
+            } else {
+                v.extend(rest);
+            }
+        } else if go {
             self.open_montage();
         } else if stop {
             self.picked = None;
@@ -311,21 +338,21 @@ impl App {
         appear(ui, 0.05, |ui| ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.28);
             if self.lib.loading {
-                ui.label(dim("Klipler yükleniyor…"));
+                ui.label(dim(tr!("Klipler yükleniyor…", "Loading clips…")));
                 return;
             }
             ui.label(icon(ic::CLIPS, 48.0).color(RAIL));
             if self.lib.clips.is_empty() {
-                ui.label(strong("Henüz klip yok", 18.0));
-                ui.label(dim(format!("Bir oyun aç; RustMoment onu kendiliğinden algılar.\nGüzel bir an yaşayınca {} tuşuna bas, son {} saniye buraya kaydedilir.", self.cfg.hotkey_clip.label(), self.cfg.clip_seconds)));
+                ui.label(strong(tr!("Henüz klip yok", "No clips yet"), 18.0));
+                ui.label(dim(trf!("Bir oyun aç; RustMoments onu kendiliğinden algılar.\nGüzel bir an yaşayınca {} tuşuna bas, son {} saniye buraya kaydedilir.", "Start a game and RustMoments will detect it.\nWhen something great happens, press {} to save the last {} seconds here.", self.cfg.hotkey_clip.label(), self.cfg.clip_seconds)));
                 if self.steelseries {
                     ui.add_space(14.0);
-                    if button(ui, ic::FOLDER, "Başka programdan klipleri aktar", Some(ACCENT), self.finding.is_none() && self.job.is_none()).clicked() {
+                    if button(ui, ic::FOLDER, tr!("Başka programdan klipleri aktar", "Import clips from another app"), Some(ACCENT), self.finding.is_none() && self.job.is_none()).clicked() {
                         self.dialog = Some(Dialog::Sources);
                     }
                 }
             } else {
-                ui.label(strong("Eşleşen klip yok", 18.0));
+                ui.label(strong(tr!("Eşleşen klip yok", "No matching clips"), 18.0));
             }
         }));
     }
@@ -334,7 +361,7 @@ impl App {
         let all = [self.cfg.hotkey_clip, self.cfg.hotkey_record, self.cfg.hotkey_mode];
         let cur = all[which as usize];
         let on = self.binding == Some(which);
-        let label = if on { if which == 2 && cur.vk != 0 { "Tuşa bas… (Esc: vazgeç, Backspace: kaldır)" } else { "Tuşa bas… (Esc: vazgeç)" }.into() } else { cur.label() };
+        let label = if on { if which == 2 && cur.vk != 0 { tr!("Tuşa bas… (Esc: vazgeç, Backspace: kaldır)", "Press a key… (Esc: cancel, Backspace: clear)") } else { tr!("Tuşa bas… (Esc: vazgeç)", "Press a key… (Esc: cancel)") }.into() } else { cur.label() };
         if button(ui, "", &label, on.then_some(ACCENT), true).clicked() {
             self.binding = Some(which);
         }
@@ -355,11 +382,11 @@ impl App {
                     let mods = m.alt as u32 | (m.ctrl as u32) << 1 | (m.shift as u32) << 2;
                     let f = (0x70..=0x87).contains(&vk) || matches!(vk, 0x2D | 0x2E | 0x21..=0x24);
                     if mods == 0 && !f {
-                        self.note("Harf ve rakamlar için Ctrl, Alt veya Shift ekleyin; yoksa tuş oyunda çalışmaz", true);
+                        self.note(tr!("Harf ve rakamlar için Ctrl, Alt veya Shift ekleyin; yoksa tuş oyunda çalışmaz", "Add Ctrl, Alt or Shift to letters and numbers, or the key will stop working in games"), true);
                     } else {
                         let h = Hotkey { mods, vk };
                         if (0..3).any(|i| i != which as usize && all[i] == h) {
-                            self.note(format!("{} başka bir kısayolda kullanılıyor", h.label()), true);
+                            self.note(trf!("{} başka bir kısayolda kullanılıyor", "{} is already used by another shortcut", h.label()), true);
                         } else {
                             *[&mut self.cfg.hotkey_clip, &mut self.cfg.hotkey_record, &mut self.cfg.hotkey_mode][which as usize] = h;
                         }
@@ -370,13 +397,81 @@ impl App {
         }
     }
 
+    /// Takılı monitörler ve tüm ekran için seçili olanın sırası; tek monitör varsa boş.
+    pub fn monitors(&self, ctx: &Context) -> Option<(std::sync::Arc<Vec<Monitor>>, usize)> {
+        type Seen = (Instant, std::sync::Arc<Vec<Monitor>>);
+        let key = Id::new("monitorler");
+        let all = match ctx.data(|d| d.get_temp::<Seen>(key)).filter(|s| s.0.elapsed() < Duration::from_secs(2)) {
+            Some(s) => s.1,
+            None => {
+                let v = std::sync::Arc::new(monitors::list());
+                ctx.data_mut(|d| d.insert_temp(key, (Instant::now(), v.clone())));
+                v
+            }
+        };
+        let now = monitors::pick(&all, &self.cfg.monitor).filter(|_| all.len() > 1)?;
+        let at = all.iter().position(|m| m == now)?;
+        Some((all, at))
+    }
+
+    /// Monitörlerin masaüstündeki yerleşimi; tıklanan seçilir.
+    pub fn monitor_map(&mut self, ui: &mut Ui, all: &[Monitor], at: usize, max: Vec2, enabled: bool) {
+        let (x0, y0) = (all.iter().map(|m| m.at.0).min().unwrap_or(0), all.iter().map(|m| m.at.1).min().unwrap_or(0));
+        let (w, h) = (all.iter().map(|m| m.at.0 + m.at.2).max().unwrap_or(1) - x0, all.iter().map(|m| m.at.1 + m.at.3).max().unwrap_or(1) - y0);
+        let k = (max.x / w as f32).min(max.y / h as f32);
+        let id = ui.id().with("monitor");
+        let (r, _) = ui.allocate_exact_size(vec2(w as f32, h as f32) * k, Sense::hover());
+        for (n, m) in all.iter().enumerate() {
+            let area = Rect::from_min_size(r.min + vec2((m.at.0 - x0) as f32, (m.at.1 - y0) as f32) * k, vec2(m.at.2 as f32, m.at.3 as f32) * k);
+            let b = area.shrink((max.y / 54.0).min(2.0));
+            let resp = ui.interact(area, id.with(&m.id), if enabled { Sense::click() } else { Sense::hover() });
+            resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, enabled, n == at, m.label(n)));
+            let on = hot(ui.ctx(), resp.id, n == at, 0.16);
+            let over = hot(ui.ctx(), resp.id.with("ust"), resp.hovered() && enabled, 0.12);
+            let dim = if enabled { 1.0 } else { 0.5 };
+            ui.painter().rect(b, (b.height() * 0.13).clamp(4.0, 6.0), CARD_HI.lerp_to_gamma(ACCENT, (0.25 * over + on).min(1.0)).gamma_multiply(dim), Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, (n + 1).to_string(), FontId::new((b.height() * 0.42).clamp(13.0, 22.0), semi()), DIM.lerp_to_gamma(Color32::WHITE, on).gamma_multiply(dim));
+            let tip = if !enabled {
+                format!("{}\n{}", m.label(n), tr!("Kayıt bitince değiştirilebilir", "Can be changed when the recording ends"))
+            } else if n != at && self.cfg.mode == CaptureMode::Desktop {
+                format!("{}\n{}", m.label(n), tr!("Seçince hazırdaki son saniyeler silinir", "Selecting it clears the seconds kept so far"))
+            } else {
+                m.label(n)
+            };
+            let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+            if resp.on_hover_text(tip).clicked() {
+                // Ana monitör boş yazılır ki sonradan değişirse ona uysun
+                self.cfg.monitor = if m.primary { String::new() } else { m.id.clone() };
+            }
+        }
+    }
+
+    fn monitor_row(&mut self, ui: &mut Ui) {
+        let Some((all, at)) = self.monitors(ui.ctx()) else { return };
+        let now = &all[at];
+        ui.separator();
+        let desc = tr!("Tüm ekran kaydında kullanılır. Oyunlar hangi monitördeyse oradan kaydedilir.", "Used when capturing the full screen. Games are captured on whichever monitor they are on.");
+        row(ui, tr!("Monitör", "Monitor"), desc, |ui| {
+            self.monitor_map(ui, &all, at, vec2(300.0, 108.0), true);
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(strong(now.label(at), 14.0));
+                    ui.label(dim(format!("{}x{}{}", now.at.2, now.at.3, if now.primary { tr!(" · ana monitör", " · main monitor") } else { "" })));
+                });
+            });
+        });
+    }
+
     pub fn capture_page(&mut self, ui: &mut Ui) {
-        page_title(ui, "Kayıt ayarları", "Oyun açılınca son anlar hazırda tutulur; kısayola basınca klip olur.");
+        page_title(ui, tr!("Kayıt", "Recording"), tr!("Oyun açılınca son anlar hazırda tutulur; kısayola basınca klip olur.", "While a game is open, the last moments are kept ready. Press the shortcut to save them as a clip."));
         scroll(ui, |ui| {
             card(ui, |ui| {
-                row(ui, "Ne yakalansın", "Oyun modunda, oyun yokken ekran kartı hiç kullanılmaz", |ui| segmented(ui, &mut self.cfg.mode, &[(CaptureMode::Desktop, "Tüm ekran"), (CaptureMode::Game, "Oyunlar (otomatik)")]));
+                row(ui, tr!("Ne yakalansın", "What to capture"), tr!("Oyun modunda, oyun yokken ekran kartı hiç kullanılmaz", "In game mode, the graphics card is not used when no game is open"), |ui| segmented(ui, &mut self.cfg.mode, &[(CaptureMode::Desktop, tr!("Tüm ekran", "Full screen")), (CaptureMode::Game, tr!("Oyunlar (otomatik)", "Games (automatic)"))]));
+                self.monitor_row(ui);
                 ui.separator();
-                row(ui, "Klip süresi", "Kısayola basınca geriye dönük kaydedilen süre", |ui| {
+                row(ui, tr!("Klip süresi", "Clip length"), tr!("Kısayola basınca geriye dönük kaydedilen süre", "How far back a clip goes when you press the shortcut"), |ui| {
                     amount(ui, fmt_len(self.cfg.clip_seconds), 96.0);
                     let mut v = len_to_step(self.cfg.clip_seconds);
                     if slider(ui, &mut v, 0.0..=LEN_STEPS, len_to_step(30), 300.0, ACCENT).changed() {
@@ -384,9 +479,9 @@ impl App {
                     }
                 });
                 ui.separator();
-                row(ui, "Klip kaydet", "", |ui| self.hotkey(ui, 0));
-                row(ui, "Kaydı başlat / durdur", "Uzun kayıtlar için", |ui| self.hotkey(ui, 1));
-                row(ui, "Tüm ekran / oyunlar geçişi", "“Ne yakalansın” ayarını değiştirir; tampondaki son saniyeler silinir", |ui| self.hotkey(ui, 2));
+                row(ui, tr!("Klip kaydet", "Save clip"), "", |ui| self.hotkey(ui, 0));
+                row(ui, tr!("Kaydı başlat / durdur", "Start / stop recording"), tr!("Uzun kayıtlar için", "For longer recordings"), |ui| self.hotkey(ui, 1));
+                row(ui, tr!("Tüm ekran / oyunlar geçişi", "Switch full screen / games"), tr!("“Ne yakalansın” ayarını değiştirir; tampondaki son saniyeler silinir", "Changes “What to capture”; the seconds kept so far are cleared"), |ui| self.hotkey(ui, 2));
             });
             card(ui, |ui| {
                 let c = &mut self.cfg;
@@ -394,76 +489,110 @@ impl App {
                 const LEVELS: [(u32, u32, u32); 3] = [(720, 60, 10), (0, 60, 20), (0, 60, 40)];
                 let was = LEVELS.iter().position(|l| *l == (c.height, c.fps, c.bitrate_mbps));
                 let mut now = was;
-                row(ui, "Görüntü kalitesi", match was {
-                    Some(0) => "720p; küçük dosya, en hafif",
-                    Some(1) => "Oyunla aynı çözünürlük; çoğu kişi için en uygunu",
-                    Some(_) => "Oyunla aynı çözünürlük; en net görüntü, büyük dosya",
-                    None => "Özel; aşağıdan kendin ayarladın",
-                }, |ui| segmented(ui, &mut now, &[(Some(2), "Yüksek"), (Some(1), "Dengeli"), (Some(0), "Hafif")]));
+                row(ui, tr!("Görüntü kalitesi", "Video quality"), match was {
+                    Some(0) => tr!("720p; küçük dosya, en hafif", "720p; small files, lightest"),
+                    Some(1) => tr!("Oyunla aynı çözünürlük; çoğu kişi için en uygunu", "Same resolution as the game; best for most people"),
+                    Some(_) => tr!("Oyunla aynı çözünürlük; en net görüntü, büyük dosya", "Same resolution as the game; sharpest picture, large files"),
+                    None => tr!("Özel; aşağıdan kendin ayarladın", "Custom; you set it yourself below"),
+                }, |ui| segmented(ui, &mut now, &[(Some(2), tr!("Yüksek", "High")), (Some(1), tr!("Dengeli", "Balanced")), (Some(0), tr!("Hafif", "Light"))]));
                 if let (true, Some(i)) = (now != was, now) {
                     (c.height, c.fps, c.bitrate_mbps) = LEVELS[i];
                 }
                 let mb = c.bitrate_mbps as u64 * 125_000 * c.clip_seconds as u64;
-                ui.label(dim(format!("Bir klip yaklaşık {}", fmt_size(mb))));
+                ui.label(dim(trf!("Bir klip yaklaşık {}", "One clip is about {}", fmt_size(mb))));
                 let key = Id::new("gelismis-goruntu");
                 let mut adv = ui.data(|d| d.get_temp(key)).unwrap_or(false);
-                fold(ui, "Gelişmiş görüntü ayarları", &mut adv, |ui| {
-                row(ui, "Çözünürlük", "Oyundan büyük seçilirse oyunun çözünürlüğü kullanılır", |ui| segmented(ui, &mut self.cfg.height, &[(720, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Oyunla aynı")]));
-                row(ui, "Kare hızı", "", |ui| segmented(ui, &mut self.cfg.fps, &[(120, "120"), (60, "60"), (30, "30")]));
-                row(ui, "Biçim", "HEVC aynı kalitede daha az yer kaplar", |ui| segmented(ui, &mut self.cfg.codec, &[(Codec::Hevc, "HEVC"), (Codec::H264, "H.264")]));
-                row(ui, "Bit hızı", "", |ui| {
+                fold(ui, tr!("Gelişmiş görüntü ayarları", "Advanced video settings"), &mut adv, |ui| {
+                row(ui, tr!("Çözünürlük", "Resolution"), tr!("Oyundan büyük seçilirse oyunun çözünürlüğü kullanılır", "If it is larger than the game, the game's resolution is used"), |ui| segmented(ui, &mut self.cfg.height, &[(720, "720p"), (1080, "1080p"), (1440, "1440p"), (0, tr!("Oyunla aynı", "Same as game"))]));
+                row(ui, tr!("Kare hızı", "Frame rate"), "", |ui| segmented(ui, &mut self.cfg.fps, &[(120, "120"), (60, "60"), (30, "30")]));
+                row(ui, tr!("Biçim", "Format"), tr!("HEVC aynı kalitede daha az yer kaplar", "HEVC takes less space at the same quality"), |ui| segmented(ui, &mut self.cfg.codec, &[(Codec::Hevc, "HEVC"), (Codec::H264, "H.264")]));
+                row(ui, tr!("Bit hızı", "Bitrate"), "", |ui| {
                     amount(ui, format!("{} Mbps", self.cfg.bitrate_mbps), 72.0);
                     let mut v = self.cfg.bitrate_mbps as f32;
                     if slider(ui, &mut v, 5.0..=80.0, 20.0, 240.0, ACCENT).changed() {
                         self.cfg.bitrate_mbps = v.round() as u32;
                     }
                 });
-                row(ui, "Tamponu RAM'de tut", &format!("Kapalıyken disk kullanılır ve bellek tüketimi artmaz. Açıkken ≈ {} RAM", fmt_size(mb * 12 / 10)), |ui| toggle(ui, &mut self.cfg.ring_in_ram));
-                row(ui, "Fare imlecini göster", "", |ui| toggle(ui, &mut self.cfg.cursor));
+                row(ui, tr!("Tamponu RAM'de tut", "Keep the buffer in RAM"), &trf!("Kapalıyken disk kullanılır ve bellek tüketimi artmaz. Açıkken ≈ {} RAM", "When off, the disk is used and memory use stays low. When on: ≈ {} of RAM", fmt_size(mb * 12 / 10)), |ui| toggle(ui, &mut self.cfg.ring_in_ram));
+                row(ui, tr!("Fare imlecini göster", "Show the mouse cursor"), "", |ui| toggle(ui, &mut self.cfg.cursor));
                 });
                 ui.data_mut(|d| d.insert_temp(key, adv));
             });
             card(ui, |ui| {
-                ui.label(strong("Klip alınca", 16.0));
-                row(ui, "“Klip alındı” yazısı", "Ekranın sağ üstünde kısa süre görünür; videoya girmez", |ui| toggle(ui, &mut self.cfg.overlay));
-                row(ui, "Ses çal", "Kapatırsan klip sessizce alınır", |ui| toggle(ui, &mut self.cfg.sound));
+                ui.label(strong(tr!("Klip alınca", "When a clip is saved"), 16.0));
+                row(ui, tr!("“Klip alındı” yazısı", "“Clip saved” message"), tr!("Ekranın sağ üstünde kısa süre görünür; videoya girmez", "Appears briefly at the top right; not recorded in the video"), |ui| toggle(ui, &mut self.cfg.overlay));
+                row(ui, tr!("Ses çal", "Play a sound"), tr!("Kapatırsan klip sessizce alınır", "Turn off to save clips silently"), |ui| toggle(ui, &mut self.cfg.sound));
             });
+        });
+    }
+
+    pub fn auto_page(&mut self, ui: &mut Ui) {
+        page_title(ui, tr!("Otomatik klip", "Auto clip"), tr!("Güzel anlar tuşa basmadan da kaydedilsin.", "Save great moments without pressing a key."));
+        scroll(ui, |ui| {
             card(ui, |ui| {
                 let c = &mut self.cfg;
-                ui.label(strong("Otomatik klip", 16.0));
                 let deaf = !c.mic.enabled && !c.chat_audio;
-                row(ui, "Tepkiden klip al", if deaf { "Önce mikrofonu ya da sohbet kanalını aç; tepki oradan anlaşılır" } else { "Bağırınca, gülünce ya da sohbet coşunca o an kendiliğinden kaydedilir" }, |ui| toggle(ui, &mut c.auto_clip));
+                row(ui, tr!("Tepkiden klip al", "Clip my reactions"), if deaf { tr!("Önce mikrofonu ya da sohbet kanalını aç; tepki oradan anlaşılır", "Turn on the microphone or chat track first; reactions are heard there") } else { tr!("Gülünce, bağırınca o an kaydedilir; ıslık ve konuşma sayılmaz", "Laughing or shouting saves the moment; whistling and talking do not count") }, |ui| toggle(ui, &mut c.auto_clip));
                 if c.auto_clip {
-                    row(ui, "Duyarlılık", ["Yalnızca büyük tepkiler", "Belirgin tepkiler", "Küçük tepkiler de; daha çok klip birikir"][c.auto_level.min(2) as usize], |ui| segmented(ui, &mut c.auto_level, &[(2, "Çok"), (1, "Orta"), (0, "Az")]));
-                    ui.label(dim("Senin olağan konuşma sesin öğrenilir, ses hiçbir yere gönderilmez. Yaklaşık yarım dakikalık bu klipler “Otomatik” etiketiyle görünür."));
+                    let from = match c.auto_from {
+                        1 if !c.mic.enabled => tr!("Mikrofon kapalı; Ses ayarlarından açmadan klip alınmaz", "The microphone is off; turn it on in Audio to get clips"),
+                        1 => tr!("Yalnızca sen gülünce, bağırınca", "Only when you laugh or shout"),
+                        2 if !c.chat_audio => tr!("Sohbet kanalı kapalı; Ses ayarlarından açmadan klip alınmaz", "The chat track is off; turn it on in Audio to get clips"),
+                        2 => tr!("Yalnızca sohbettekiler gülünce, bağırınca", "Only when people in chat laugh or shout"),
+                        _ => tr!("Sen ya da sohbettekiler, hangisi olursa", "You or the people in chat, whoever reacts"),
+                    };
+                    row(ui, tr!("Kimin sesine göre", "Whose voice"), from, |ui| segmented(ui, &mut c.auto_from, &[(2, tr!("Yalnızca sohbet", "Chat only")), (1, tr!("Yalnızca benim sesim", "My voice only")), (0, tr!("İkisi", "Both"))]));
+                    row(ui, tr!("Duyarlılık", "Sensitivity"), [tr!("Yalnızca büyük tepkiler", "Big reactions only"), tr!("Belirgin gülme ve bağırmalar", "Clear laughing and shouting"), tr!("Hafif gülmeler de; daha çok klip birikir", "Small laughs too; you will get more clips")][c.auto_level.min(2) as usize], |ui| segmented(ui, &mut c.auto_level, &[(2, tr!("Çok", "High")), (1, tr!("Orta", "Medium")), (0, tr!("Az", "Low"))]));
+                    ui.label(dim(tr!("Senin olağan konuşma sesin öğrenilir, ses hiçbir yere gönderilmez. Yaklaşık yarım dakikalık bu klipler “Otomatik” etiketiyle görünür.", "It learns your normal speaking voice; audio is never sent anywhere. These clips are about half a minute long and are labeled “Auto”.")));
                 }
-                ui.separator();
-                row(ui, "Oyun sonu özeti", "Oyun kapanınca o oturumda aldığın klipler küçük bir pencerede açılır", |ui| toggle(ui, &mut c.summary));
             });
-            card(ui, |ui| self.channels(ui));
             card(ui, |ui| {
-                ui.label(strong("Güncelleme", 16.0));
-                row(ui, "Otomatik güncelle", "Kapatırsan yeni sürüm yalnızca sen denetleyince iner", |ui| toggle(ui, &mut self.cfg.auto_update));
-                row(ui, "Güncelleme denetle", &format!("Şu anki sürüm {}", crate::update::VERSION), |ui| {
-                    if button(ui, ic::REFRESH, "Şimdi denetle", None, self.job.is_none()).clicked() {
-                        self.run_job("Güncelleme denetleniyor", |_| Ok(crate::update::check()?.map_or("Program güncel".into(), |v| format!("Sürüm {v} indi. Klipler sayfasından yeniden başlat"))));
+                row(ui, tr!("Oyun sonu özeti", "Session summary"), tr!("Oyun kapanınca o oturumda aldığın klipler küçük bir pencerede açılır", "When you close a game, the clips from that session open in a small window"), |ui| toggle(ui, &mut self.cfg.summary));
+            });
+        });
+    }
+
+    pub fn share_page(&mut self, ui: &mut Ui) {
+        page_title(ui, tr!("Paylaşım", "Sharing"), tr!("Kliplerini Discord'a tek tıkla gönder.", "Send your clips to Discord with one click."));
+        scroll(ui, |ui| {
+            card(ui, |ui| self.channels(ui));
+        });
+    }
+
+    pub fn general_page(&mut self, ui: &mut Ui) {
+        page_title(ui, tr!("Genel", "General"), tr!("Dil, klip klasörü, başlangıç ve güncelleme.", "Language, clip folder, startup and updates."));
+        scroll(ui, |ui| {
+            card(ui, |ui| {
+                // Başlık iki dilde de yazar ki dili bilmeyen de bulabilsin
+                row(ui, tr!("Dil / Language", "Language / Dil"), tr!("Program ve bildirimler bu dilde görünür", "Used in the app and its notifications"), |ui| {
+                    if segmented(ui, &mut self.cfg.lang, &[(Lang::En, "English"), (Lang::Tr, "Türkçe")]) {
+                        crate::lang::set(self.cfg.lang);
+                        // Hazır klasör adları da yeni dilde listelensin
+                        self.lib.refresh(ui.ctx(), &self.cfg.clips_dir);
                     }
                 });
-            });
-            card(ui, |ui| {
-                ui.label(strong("Genel", 16.0));
+                ui.separator();
                 let dir = self.cfg.clips_dir.clone();
-                row(ui, "Klip klasörü", &dir, |ui| {
-                    if button(ui, ic::FOLDER, "Değiştir", None, true).clicked() {
+                row(ui, tr!("Klip klasörü", "Clip folder"), &dir, |ui| {
+                    if button(ui, ic::FOLDER, tr!("Değiştir", "Change"), None, true).clicked() {
                         self.pick(Pick::ClipsDir);
                     }
                 });
-                row(ui, "Başka programdan klipleri aktar", "Kliplerin buraya gelir, asılları yerinde kalır", |ui| {
-                    if button(ui, ic::FOLDER, if self.finding.is_some() { "Aranıyor…" } else { "Klipleri aktar" }, None, self.finding.is_none() && self.job.is_none()).clicked() {
+                row(ui, tr!("Başka programdan klipleri aktar", "Import clips from another app"), tr!("Kliplerin buraya gelir, asılları yerinde kalır", "Clips are added here; the originals stay where they are"), |ui| {
+                    if button(ui, ic::FOLDER, if self.finding.is_some() { tr!("Aranıyor…", "Searching…") } else { tr!("Klipleri aktar", "Import clips") }, None, self.finding.is_none() && self.job.is_none()).clicked() {
                         self.dialog = Some(Dialog::Sources);
                     }
                 });
-                row(ui, "Bilgisayar açılınca başlat", "Pencere açılmaz, yalnızca hafif arka plan servisi çalışır", |ui| toggle(ui, &mut self.cfg.autostart));
+                row(ui, tr!("Bilgisayar açılınca başlat", "Start with Windows"), tr!("Pencere açılmaz, yalnızca hafif arka plan servisi çalışır", "No window opens; only the light background service runs"), |ui| toggle(ui, &mut self.cfg.autostart));
+            });
+            card(ui, |ui| {
+                ui.label(strong(tr!("Güncelleme", "Updates"), 16.0));
+                row(ui, tr!("Otomatik güncelle", "Update automatically"), tr!("Kapatırsan yeni sürüm yalnızca sen denetleyince iner", "When off, new versions download only when you check"), |ui| toggle(ui, &mut self.cfg.auto_update));
+                row(ui, tr!("Güncelleme denetle", "Check for updates"), &trf!("Şu anki sürüm {}", "Current version {}", crate::update::VERSION), |ui| {
+                    if button(ui, ic::REFRESH, tr!("Şimdi denetle", "Check now"), None, self.job.is_none()).clicked() {
+                        self.run_job(tr!("Güncelleme denetleniyor", "Checking for updates"), |_| Ok(crate::update::check()?.map_or(tr!("Program güncel", "You are up to date").into(), |v| trf!("Sürüm {v} indi. Klipler sayfasından yeniden başlat", "Version {v} is ready. Restart from the Clips page"))));
+                    }
+                });
             });
         });
     }
@@ -495,47 +624,47 @@ impl App {
         } else {
             self.mic = None;
         }
-        page_title(ui, "Ses ayarları", "Üç kaynak klipte ayrı kanallara kaydedilir: Ses, Sohbet ve Mikrofon.");
+        page_title(ui, tr!("Ses", "Audio"), tr!("Üç kaynak klipte ayrı kanallara kaydedilir: Ses, Sohbet ve Mikrofon.", "Clips keep three separate tracks: Game, Chat and Microphone."));
         scroll(ui, |ui| {
             let c = &mut self.cfg;
             card(ui, |ui| {
-                speaker(ui, "Ses", "Oyunun sesi", "Otomatik (yalnızca oyunun sesi)", (&mut c.game_audio, &mut c.game_device, &mut c.game_volume), &self.speakers, SES, level[0]);
+                speaker(ui, tr!("Ses", "Game"), tr!("Oyunun sesi", "Game sound"), tr!("Otomatik (yalnızca oyunun sesi)", "Automatic (game sound only)"), (&mut c.game_audio, &mut c.game_device, &mut c.game_volume), &self.speakers, SES, level[0]);
                 if c.game_audio && c.game_device.is_empty() {
-                    row(ui, "Müzik ve diğer uygulamalar", "Açıkken Spotify, tarayıcı gibi uygulamalar da Ses kanalına girer", |ui| toggle(ui, &mut c.other_apps));
+                    row(ui, tr!("Müzik ve diğer uygulamalar", "Music and other apps"), tr!("Açıkken Spotify, tarayıcı gibi uygulamalar da Ses kanalına girer", "When on, apps such as Spotify and browsers are also recorded in the Game track"), |ui| toggle(ui, &mut c.other_apps));
                 }
             });
-            card(ui, |ui| speaker(ui, "Sohbet", "Arkadaşlarının sesi", "Otomatik (Discord, TeamSpeak, Mumble)", (&mut c.chat_audio, &mut c.chat_device, &mut c.chat_volume), &self.speakers, SOHBET, level[1]));
+            card(ui, |ui| speaker(ui, tr!("Sohbet", "Chat"), tr!("Arkadaşlarının sesi", "Your friends' voices"), tr!("Otomatik (Discord, TeamSpeak, Mumble)", "Automatic (Discord, TeamSpeak, Mumble)"), (&mut c.chat_audio, &mut c.chat_device, &mut c.chat_volume), &self.speakers, SOHBET, level[1]));
             if c.game_audio && c.chat_audio && !c.game_device.is_empty() {
                 if c.game_device == c.chat_device {
-                    ui.colored_label(ORANGE, "Ses ve Sohbet aynı hoparlöre ayarlı: ikisine de aynı ses kaydedilir. Birini değiştir ya da Otomatik yap.");
+                    ui.colored_label(ORANGE, tr!("Ses ve Sohbet aynı hoparlöre ayarlı: ikisine de aynı ses kaydedilir. Birini değiştir ya da Otomatik yap.", "Game and Chat use the same speaker, so both record the same sound. Change one or set it to Automatic."));
                 } else if c.chat_device.is_empty() {
-                    ui.label(dim("Discord da Ses için seçtiğin hoparlöre çalıyorsa sohbet iki kanala birden girer."));
+                    ui.label(dim(tr!("Discord da Ses için seçtiğin hoparlöre çalıyorsa sohbet iki kanala birden girer.", "If Discord also plays on the speaker you chose for Game, chat is recorded in both tracks.")));
                 }
             }
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(icon(ic::MIC, 16.0).color(MIK));
-                    ui.label(strong("Mikrofon", 16.0));
-                    ui.label(dim("Senin sesin; aşağıdaki efektler yalnızca kliplere uygulanır, Discord'daki sesini değiştirmez"));
+                    ui.label(strong(tr!("Mikrofon", "Microphone"), 16.0));
+                    ui.label(dim(tr!("Senin sesin; aşağıdaki efektler yalnızca kliplere uygulanır, Discord'daki sesini değiştirmez", "Your voice. The effects below apply only to clips and do not change your voice on Discord")));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, &mut self.cfg.mic.enabled));
                 });
                 reveal(ui, Id::new("mik-ayar"), self.cfg.mic.enabled, |ui| {
-                row(ui, "Mikrofon aygıtı", "", |ui| {
-                    let cur = self.mics.iter().find(|m| m.id == self.cfg.mic.device).map(|m| m.name.clone()).unwrap_or("Windows varsayılanı".into());
+                row(ui, tr!("Mikrofon aygıtı", "Microphone device"), "", |ui| {
+                    let cur = self.mics.iter().find(|m| m.id == self.cfg.mic.device).map(|m| m.name.clone()).unwrap_or(tr!("Windows varsayılanı", "Windows default").into());
                     ComboBox::from_id_salt("mik").width(320.0).truncate().selected_text(cur).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.cfg.mic.device, String::new(), "Windows varsayılanı");
+                        ui.selectable_value(&mut self.cfg.mic.device, String::new(), tr!("Windows varsayılanı", "Windows default"));
                         for m in &self.mics {
                             ui.selectable_value(&mut self.cfg.mic.device, m.id.clone(), &m.name);
                         }
                     });
                 });
-                row(ui, "Ses düzeyi", "", |ui| {
+                row(ui, tr!("Ses düzeyi", "Volume"), "", |ui| {
                     amount(ui, format!("{:+.0} dB", self.cfg.mic.gain_db), 72.0);
                     slider(ui, &mut self.cfg.mic.gain_db, -20.0..=20.0, 0.0, 240.0, ACCENT);
                 });
                 let (a, b) = self.mic.as_ref().map(|m| m.levels()).unwrap_or_default();
                 let gate = (self.cfg.mic.gate && !self.cfg.mic.ai_nr).then_some(self.cfg.mic.gate_db);
-                for (t, l, g) in [("Giriş", a, gate), ("Kayda giden", b, None)] {
+                for (t, l, g) in [(tr!("Giriş", "Input"), a, gate), (tr!("Kayda giden", "Recorded"), b, None)] {
                     ui.horizontal(|ui| {
                         ui.add_sized([90.0, 14.0], Label::new(dim(t)));
                         let w = ui.available_width();
@@ -548,7 +677,7 @@ impl App {
                         ui.colored_label(RED, e);
                     }
                     let on = m.listening();
-                    if button(ui, ic::HEADPHONE, if on { "Dinlemeyi durdur" } else { "Kendini dinle" }, on.then_some(ACCENT), true).on_hover_text("Kulaklıkla kullanın; hoparlör yankı yapar").clicked() {
+                    if button(ui, ic::HEADPHONE, if on { tr!("Dinlemeyi durdur", "Stop listening") } else { tr!("Kendini dinle", "Listen to yourself") }, on.then_some(ACCENT), true).on_hover_text(tr!("Kulaklıkla kullanın; hoparlör yankı yapar", "Use headphones; speakers cause echo")).clicked() {
                         m.listen(!on);
                     }
                 }
@@ -559,10 +688,10 @@ impl App {
             let m = &mut self.cfg.mic;
             card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(strong("Ekolayzer", 16.0));
+                    ui.label(strong(tr!("Ekolayzer", "Equalizer"), 16.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         toggle(ui, &mut m.eq);
-                        for (n, b) in EQ_PRESETS.iter().rev() {
+                        for (n, b) in EQ_PRESETS.iter().rev().map(|(t, e, b)| (tr!(*t, *e), b)) {
                             if chip(ui, n, m.eq && m.eq_db == *b).clicked() {
                                 m.eq_db = *b;
                                 m.eq = true;
@@ -573,17 +702,17 @@ impl App {
                 eq_graph(ui, m);
             });
             card(ui, |ui| {
-                ui.label(strong("Gürültü engelleme", 16.0));
-                row(ui, "Yapay zekâ ile gürültü engelleme", "Klavye, fan ve oda gürültüsünü konuşmadan ayırır", |ui| toggle(ui, &mut m.ai_nr));
+                ui.label(strong(tr!("Gürültü engelleme", "Noise reduction"), 16.0));
+                row(ui, tr!("Yapay zekâ ile gürültü engelleme", "AI noise reduction"), tr!("Klavye, fan ve oda gürültüsünü konuşmadan ayırır", "Separates keyboard, fan and room noise from speech"), |ui| toggle(ui, &mut m.ai_nr));
                 if m.ai_nr {
-                    row(ui, "Güç", "", |ui| {
-                        amount(ui, format!("%{:.0}", m.ai_strength * 100.0), 72.0);
+                    row(ui, tr!("Güç", "Strength"), "", |ui| {
+                        amount(ui, trf!("%{:.0}", "{:.0}%", m.ai_strength * 100.0), 72.0);
                         slider(ui, &mut m.ai_strength, 0.0..=1.0, 0.7, 240.0, ACCENT);
                     });
                 }
                 ui.separator();
                 ui.add_enabled_ui(!m.ai_nr, |ui| {
-                    row(ui, "Gürültü kapısı", if m.ai_nr { "Yapay zekâ açıkken gerekmez" } else { "Eşiğin altındaki sesleri tamamen keser" }, |ui| {
+                    row(ui, tr!("Gürültü kapısı", "Noise gate"), if m.ai_nr { tr!("Yapay zekâ açıkken gerekmez", "Not needed when AI noise reduction is on") } else { tr!("Eşiğin altındaki sesleri tamamen keser", "Cuts all sound below the threshold") }, |ui| {
                         toggle(ui, &mut m.gate);
                         if m.gate && !m.ai_nr {
                             amount(ui, format!("{:.0} dB", m.gate_db), 72.0);
@@ -591,18 +720,18 @@ impl App {
                         }
                     });
                 });
-                row(ui, "Uğultu filtresi", "80 Hz altındaki masa titreşimi ve uğultuyu keser", |ui| toggle(ui, &mut m.highpass));
+                row(ui, tr!("Uğultu filtresi", "Rumble filter"), tr!("80 Hz altındaki masa titreşimi ve uğultuyu keser", "Cuts desk vibration and hum below 80 Hz"), |ui| toggle(ui, &mut m.highpass));
             });
             card(ui, |ui| {
-                ui.label(strong("Ses dengesi", 16.0));
-                row(ui, "Kompresör", "Bağırma ile fısıltı arasındaki farkı azaltır", |ui| {
+                ui.label(strong(tr!("Ses dengesi", "Voice leveling"), 16.0));
+                row(ui, tr!("Kompresör", "Compressor"), tr!("Bağırma ile fısıltı arasındaki farkı azaltır", "Reduces the difference between shouting and whispering"), |ui| {
                     toggle(ui, &mut m.comp);
                     if m.comp {
-                        amount(ui, format!("%{:.0}", m.comp_amount * 100.0), 72.0);
+                        amount(ui, trf!("%{:.0}", "{:.0}%", m.comp_amount * 100.0), 72.0);
                         slider(ui, &mut m.comp_amount, 0.0..=1.0, 0.35, 200.0, ACCENT);
                     }
                 });
-                row(ui, "Akıllı ses", "Mikrofona uzaklığın değişse de seviyeyi sabit tutar", |ui| toggle(ui, &mut m.smart_volume));
+                row(ui, tr!("Akıllı ses", "Smart volume"), tr!("Mikrofona uzaklığın değişse de seviyeyi sabit tutar", "Keeps the level steady when you move closer or further away"), |ui| toggle(ui, &mut m.smart_volume));
             });
             });
         });
@@ -612,13 +741,13 @@ impl App {
         if self.procs.is_empty() {
             self.procs = detect::running_windows();
         }
-        page_title(ui, "Oyunlar", "Steam, Epic, Riot, EA, Ubisoft, GOG, Xbox ve Windows'un tanıdığı oyunlar kendiliğinden algılanır.");
+        page_title(ui, tr!("Oyunlar", "Games"), tr!("Steam, Epic, Riot, EA, Ubisoft, GOG, Xbox ve Windows'un tanıdığı oyunlar kendiliğinden algılanır.", "Games from Steam, Epic, Riot, EA, Ubisoft, GOG and Xbox, and games Windows recognizes, are detected automatically."));
         scroll(ui, |ui| {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(strong("Açık uygulamalar", 16.0));
+                    ui.label(strong(tr!("Açık uygulamalar", "Open apps"), 16.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, ic::REFRESH, "Yenile", true).clicked() {
+                        if icon_button(ui, ic::REFRESH, tr!("Yenile", "Refresh"), true).clicked() {
                             self.procs = detect::running_windows();
                         }
                     });
@@ -629,25 +758,25 @@ impl App {
                     let name = detect::game_name(&w.exe, &w.title);
                     self.icons.row(ui, &w.exe, &name, &file(&w.exe), |ui| {
                         if game {
-                            if button(ui, "", "Oyun değil", None, true).clicked() {
+                            if button(ui, "", tr!("Oyun değil", "Not a game"), None, true).clicked() {
                                 self.cfg.games_added.retain(|x| !x.eq_ignore_ascii_case(&w.exe));
                                 self.cfg.games_blocked.push(w.exe.clone());
                             }
-                            ui.label(RichText::new("Oyun").color(GREEN));
-                        } else if button(ui, ic::ADD, "Oyun olarak ekle", None, true).clicked() {
+                            ui.label(RichText::new(tr!("Oyun", "Game")).color(GREEN));
+                        } else if button(ui, ic::ADD, tr!("Oyun olarak ekle", "Add as game"), None, true).clicked() {
                             self.cfg.games_blocked.retain(|x| !x.eq_ignore_ascii_case(&w.exe));
                             self.cfg.games_added.push(w.exe.clone());
                         }
                     });
                 }
             });
-            for (t, d, added) in [("Eklediğin oyunlar", "Bunlar öne geldiğinde her zaman yakalanır", true), ("Yok sayılanlar", "Bunlar hiçbir zaman yakalanmaz", false)] {
+            for (t, d, added) in [(tr!("Eklediğin oyunlar", "Games you added"), tr!("Bunlar öne geldiğinde her zaman yakalanır", "Always captured when they are in front"), true), (tr!("Yok sayılanlar", "Ignored"), tr!("Bunlar hiçbir zaman yakalanmaz", "Never captured"), false)] {
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(strong(t, 16.0));
                         if added {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if button(ui, ic::ADD, "Dosyadan seç", None, true).clicked() {
+                                if button(ui, ic::ADD, tr!("Dosyadan seç", "Choose file"), None, true).clicked() {
                                     self.pick(Pick::GameExe);
                                 }
                             });
@@ -656,12 +785,12 @@ impl App {
                     ui.label(dim(d));
                     let l = if added { &mut self.cfg.games_added } else { &mut self.cfg.games_blocked };
                     if l.is_empty() {
-                        ui.label(dim("Liste boş"));
+                        ui.label(dim(tr!("Liste boş", "The list is empty")));
                     }
                     let mut del = None;
                     for (i, e) in l.iter().enumerate() {
                         self.icons.row(ui, e, &file(e), e, |ui| {
-                            if icon_button(ui, ic::CLOSE, "Kaldır", true).clicked() {
+                            if icon_button(ui, ic::CLOSE, tr!("Kaldır", "Remove"), true).clicked() {
                                 del = Some(i);
                             }
                         });
@@ -676,16 +805,15 @@ impl App {
 
     /// Tek tıkla paylaşılacak Discord kanalları
     fn channels(&mut self, ui: &mut Ui) {
-        ui.label(strong("Paylaşım", 16.0));
-        row(ui, "Discord kanalları", "Ekleyince klibi o kanala tek tıkla gönderirsin; sunucuda “Webhook'ları Yönet” iznin olmalı", |ui| {
-            if button(ui, ic::ADD, "Kanal ekle", None, true).clicked() {
+        row(ui, tr!("Discord kanalları", "Discord channels"), tr!("Ekleyince klibi o kanala tek tıkla gönderirsin; sunucuda “Webhook'ları Yönet” iznin olmalı", "Add a channel to send clips to it with one click. You need the “Manage Webhooks” permission on the server"), |ui| {
+            if button(ui, ic::ADD, tr!("Kanal ekle", "Add channel"), None, true).clicked() {
                 self.dialog = Some(Dialog::Webhook { name: String::new(), url: String::new(), err: String::new() });
             }
         });
         let mut del = None;
         for (i, w) in self.cfg.webhooks.iter().enumerate() {
-            row(ui, &w.name, "Adres bu bilgisayarda şifreli saklanır", |ui| {
-                if icon_button(ui, ic::DELETE, "Kaldır", true).clicked() {
+            row(ui, &w.name, tr!("Adres bu bilgisayarda şifreli saklanır", "The address is stored encrypted on this PC"), |ui| {
+                if icon_button(ui, ic::DELETE, tr!("Kaldır", "Remove"), true).clicked() {
                     del = Some(i);
                 }
             });
@@ -706,8 +834,8 @@ fn speaker(ui: &mut Ui, title: &str, desc: &str, auto: &str, (on, device, volume
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, on));
     });
     reveal(ui, Id::new(("hoparlor", title)), *on, |ui| {
-    row(ui, "Hoparlör aygıtı", if device.is_empty() { "" } else { "Bu hoparlörden çıkan her şey kaydedilir" }, |ui| {
-        let cur = if device.is_empty() { auto } else { list.iter().find(|d| d.id == *device).map_or("Seçili hoparlör bağlı değil", |d| &d.name) };
+    row(ui, tr!("Hoparlör aygıtı", "Speaker device"), if device.is_empty() { "" } else { tr!("Bu hoparlörden çıkan her şey kaydedilir", "Everything played on this speaker is recorded") }, |ui| {
+        let cur = if device.is_empty() { auto } else { list.iter().find(|d| d.id == *device).map_or(tr!("Seçili hoparlör bağlı değil", "The selected speaker is not connected"), |d| &d.name) };
         ComboBox::from_id_salt(title).width(320.0).truncate().selected_text(cur).show_ui(ui, |ui| {
             ui.selectable_value(device, String::new(), auto);
             for d in list {
@@ -715,13 +843,13 @@ fn speaker(ui: &mut Ui, title: &str, desc: &str, auto: &str, (on, device, volume
             }
         });
     });
-    row(ui, "Ses düzeyi", "", |ui| {
-        amount(ui, format!("%{:.0}", *volume * 100.0), 72.0);
+    row(ui, tr!("Ses düzeyi", "Volume"), "", |ui| {
+        amount(ui, trf!("%{:.0}", "{:.0}%", *volume * 100.0), 72.0);
         slider(ui, volume, 0.0..=1.5, 1.0, 240.0, color);
     });
     if let Some(l) = level {
         ui.horizontal(|ui| {
-            ui.add_sized([90.0, 14.0], Label::new(dim("Şu an çalan")));
+            ui.add_sized([90.0, 14.0], Label::new(dim(tr!("Şu an çalan", "Playing now"))));
             let w = ui.available_width();
             meter(ui, l, w, None);
         });
@@ -749,17 +877,18 @@ fn len_to_step(s: u32) -> f32 {
 
 fn fmt_len(s: u32) -> String {
     match (s / 60, s % 60) {
-        (0, s) => format!("{s} sn"),
-        (m, 0) => format!("{m} dk"),
-        (m, s) => format!("{m} dk {s} sn"),
+        (0, s) => trf!("{s} sn", "{s} sec"),
+        (m, 0) => trf!("{m} dk", "{m} min"),
+        (m, s) => trf!("{m} dk {s} sn", "{m} min {s} sec"),
     }
 }
 
-const EQ_PRESETS: [(&str, [f32; 10]); 4] = [
-    ("Düz", [0.0; 10]),
-    ("Net ses", [-6.0, -4.0, -2.0, -1.5, 0.0, 1.0, 3.0, 4.0, 2.0, 0.0]),
-    ("Yayıncı", [0.0, 2.0, 4.0, 1.0, -2.0, 0.0, 2.0, 3.0, 2.0, 1.0]),
-    ("Kalın", [2.0, 4.0, 5.0, 3.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0]),
+/// (Türkçe adı, İngilizce adı, bantlar)
+const EQ_PRESETS: [(&str, &str, [f32; 10]); 4] = [
+    ("Düz", "Flat", [0.0; 10]),
+    ("Net ses", "Clear voice", [-6.0, -4.0, -2.0, -1.5, 0.0, 1.0, 3.0, 4.0, 2.0, 0.0]),
+    ("Yayıncı", "Broadcast", [0.0, 2.0, 4.0, 1.0, -2.0, 0.0, 2.0, 3.0, 2.0, 1.0]),
+    ("Kalın", "Deep", [2.0, 4.0, 5.0, 3.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0]),
 ];
 
 fn eq_graph(ui: &mut Ui, m: &mut MicConfig) {

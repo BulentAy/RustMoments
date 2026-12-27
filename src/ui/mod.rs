@@ -74,7 +74,7 @@ impl Main {
         let hidden = std::env::var_os("RUSTMOMENT_BACKGROUND").is_some();
         let small = self.session.is_some();
         let mut at = Window::default_attributes()
-            .with_title("RustMoment")
+            .with_title("RustMoments")
             .with_class_name(if small { crate::ipc::summary_class() } else { crate::ipc::ui_class() }.to_string())
             .with_inner_size(if small { SMALL } else { first_size() })
             .with_min_inner_size(if small { SMALL } else { LEAST })
@@ -84,7 +84,7 @@ impl Main {
         if hidden {
             at = at.with_position(winit::dpi::PhysicalPosition::new(-8000, -8000)).with_skip_taskbar(true);
         }
-        let window = Arc::new(el.create_window(at).ctx("pencere açılamadı")?);
+        let window = Arc::new(el.create_window(at).ctx(tr!("pencere açılamadı", "could not open the window"))?);
         let hwnd = hwnd_of(&window);
         if small {
             place(&window, false);
@@ -157,6 +157,10 @@ impl Win {
         self.drawn = Instant::now();
         #[allow(unused_mut)]
         let mut raw = self.egui.take_egui_input(&self.window);
+        #[cfg(feature = "uitest")]
+        {
+            raw.modifiers.shift |= uitest::SHIFT.load(std::sync::atomic::Ordering::Relaxed);
+        }
         #[cfg(feature = "uitest")]
         if let Ok(step) = self.script.try_recv() {
             match step {
@@ -252,7 +256,7 @@ impl ApplicationHandler<Repaint> for Main {
                             self.w = None;
                             el.exit();
                         }
-                        Err(e) => w.app.note(format!("Yeniden başlatılamadı: {e}"), true),
+                        Err(e) => w.app.note(trf!("Yeniden başlatılamadı: {e}", "Could not restart: {e}"), true),
                     }
                 }
                 return;
@@ -293,26 +297,33 @@ fn close_summary() {
 
 pub fn run() -> Res<()> {
     crate::update::wait_for(|| unsafe { FindWindowW(&crate::ipc::ui_class(), None).map_or(true, |h| h.is_invalid()) });
-    #[cfg(not(feature = "uitest"))]
-    unsafe {
-        if let Ok(h) = FindWindowW(&crate::ipc::ui_class(), None) {
-            if !h.is_invalid() {
+    // Hazırlanan pencere gizlidir; boş görünmesin diye açılması beklenir
+    let open = || unsafe { FindWindowW(&crate::ipc::ui_class(), None).ok().filter(|&h| !h.is_invalid() && IsWindowVisible(h).as_bool()) };
+    if !crate::ipc::alone("PencereKilidi", || open().is_some()) {
+        // Otomatik denemeler kullanıcının odağını almasın
+        if let Some(h) = open().filter(|_| std::env::var_os("RUSTMOMENT_BACKGROUND").is_none()) {
+            unsafe {
                 let _ = ShowWindow(h, if IsIconic(h).as_bool() { SW_RESTORE } else { SW_SHOW });
                 let _ = SetForegroundWindow(h);
-                return Ok(());
             }
         }
+        return Ok(());
     }
+    let trouble = crate::renamed::run();
     crate::util::log_init("arayuz");
+    if let Some(e) = trouble {
+        crate::util::log(&format!("yeni ada geçiş: {e}"));
+    }
     close_summary();
     crate::update::start();
     start(None)
 }
 
 fn start(session: Option<Session>) -> Res<()> {
-    let el = EventLoop::<Repaint>::with_user_event().build().ctx("pencere sistemi")?;
+    crate::config::Config::load();
+    let el = EventLoop::<Repaint>::with_user_event().build().ctx(tr!("pencere sistemi", "window system"))?;
     let mut m = Main { proxy: el.create_proxy(), w: None, next: None, err: None, session };
-    el.run_app(&mut m).ctx("pencere sistemi")?;
+    el.run_app(&mut m).ctx(tr!("pencere sistemi", "window system"))?;
     if let Some(e) = m.err {
         log(&e);
         return Err(e);

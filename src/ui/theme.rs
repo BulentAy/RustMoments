@@ -32,11 +32,14 @@ pub const SOHBET: Color32 = Color32::from_rgb(62, 190, 134);
 pub const MIK: Color32 = Color32::from_rgb(245, 160, 65);
 
 /// Kanal rengi
+/// Ses efektleri
+pub const FX_COL: Color32 = Color32::from_rgb(236, 112, 150);
 pub fn track_color(name: &str, i: usize) -> Color32 {
     match name {
         "Ses" => SES,
         "Sohbet" => SOHBET,
         "Mikrofon" => MIK,
+        "Efekt" => FX_COL,
         _ => [SES, SOHBET, MIK, Color32::from_rgb(178, 150, 232)][i % 4],
     }
 }
@@ -50,6 +53,7 @@ pub fn track_icon(name: &str) -> &'static str {
         "Ses" => ic::GAME,
         "Sohbet" => ic::CHAT,
         "Mikrofon" => ic::MIC,
+        "Efekt" => ic::FX,
         _ => ic::VOLUME,
     }
 }
@@ -205,6 +209,7 @@ pub mod ic {
     pub const CHAT: &str = "\u{E8BD}";
     pub const SHARE: &str = "\u{E72D}";
     pub const CUT: &str = "\u{E8C6}";
+    pub const GAPS: &str = "\u{E73F}";
     pub const UNDO: &str = "\u{E7A7}";
     pub const REDO: &str = "\u{E7A6}";
     pub const FOLDER: &str = "\u{E8B7}";
@@ -230,8 +235,11 @@ pub mod ic {
     pub const TYPE: &str = "\u{E8D2}";
     pub const PICTURE: &str = "\u{E8B9}";
     pub const FILM: &str = "\u{E8A9}";
+    pub const FX: &str = "\u{E789}";
     pub const MUSIC: &str = "\u{E8D6}";
     pub const COLOR: &str = "\u{E790}";
+    pub const SMILE: &str = "\u{E76E}";
+    pub const GEAR: &str = "\u{E713}";
     pub const EDIT: &str = "\u{E70F}";
     pub const EXPORT: &str = "\u{EDE1}";
     pub const WARN: &str = "\u{E7BA}";

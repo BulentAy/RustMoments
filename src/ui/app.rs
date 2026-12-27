@@ -30,8 +30,11 @@ use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 pub enum Page {
     Clips,
     Capture,
+    Auto,
     Mic,
     Games,
+    Share,
+    General,
 }
 
 pub struct Job {
@@ -57,6 +60,8 @@ pub enum Pick {
     Image,
     /// Montaj müziği
     Music,
+    /// Klibe eklenecek ses efekti
+    Sound,
 }
 
 pub struct App {
@@ -116,6 +121,8 @@ pub struct App {
     pub ghost: Option<(Rect, Instant)>,
     /// Logodaki gözün son kırpılışı
     blink: Instant,
+    /// Alttaki büyük gözün tıklanınca kırpılışı
+    wink: Option<Instant>,
 }
 
 impl App {
@@ -135,8 +142,11 @@ impl App {
         });
         let page = match std::env::var("RUSTMOMENT_PAGE").as_deref() {
             Ok("capture") => Page::Capture,
+            Ok("auto") => Page::Auto,
             Ok("mic") => Page::Mic,
             Ok("games") => Page::Games,
+            Ok("share") => Page::Share,
+            Ok("general") => Page::General,
             _ => Page::Clips,
         };
         Self {
@@ -185,6 +195,7 @@ impl App {
             dialog_at: None,
             ghost: None,
             blink: Instant::now(),
+            wink: None,
         }
     }
 
@@ -197,7 +208,7 @@ impl App {
     pub fn can_close(&mut self) -> bool {
         if self.job.is_some() && self.close_warned.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
             self.close_warned = Some(Instant::now());
-            self.note("Aktarma sürüyor. İptal edip çıkmak için yeniden kapatın.", true);
+            self.note(tr!("Aktarma sürüyor. İptal edip çıkmak için yeniden kapatın.", "A task is still running. Close again to cancel it and quit."), true);
             return false;
         }
         if let Some(j) = self.job.take() {
@@ -219,11 +230,12 @@ impl App {
             match self.cfg.save() {
                 Ok(()) => {
                     self.saved = self.cfg.clone();
+                    crate::lang::set(self.cfg.lang);
                     ipc::send(Cmd::ReloadConfig);
                 }
                 Err(e) => {
                     self.saved = self.cfg.clone();
-                    self.note(format!("Ayarlar kaydedilemedi: {e}"), true);
+                    self.note(trf!("Ayarlar kaydedilemedi: {e}", "Could not save settings: {e}"), true);
                 }
             }
         }
@@ -231,7 +243,7 @@ impl App {
 
     pub fn run_job(&mut self, label: &str, f: impl FnOnce(&Progress) -> Res<String> + Send + 'static) {
         if self.job.is_some() {
-            self.note("Önce süren aktarmanın bitmesini bekleyin", true);
+            self.note(tr!("Önce süren aktarmanın bitmesini bekleyin", "Wait for the current task to finish first"), true);
             return;
         }
         let pr = Arc::new(Progress::default());
@@ -290,7 +302,7 @@ impl App {
                 self.meta.watched(&c.path);
                 self.editor = Some(e);
             }
-            Err(e) => self.note(format!("Klip açılamadı: {e}"), true),
+            Err(e) => self.note(trf!("Klip açılamadı: {e}", "Could not open clip: {e}"), true),
         }
     }
 
@@ -319,16 +331,29 @@ impl App {
         v
     }
 
-    /// Klibi montaj seçimine ekler ya da çıkarır; seçim kapalıysa açar.
+    /// Klibi seçime ekler ya da çıkarır; seçim kapalıysa açar.
     pub fn toggle_pick(&mut self, p: &Path) {
         let v = self.picked.get_or_insert_default();
         if let Some(i) = v.iter().position(|x| x == p) {
             v.remove(i);
-        } else if v.len() < 40 {
-            v.push(p.into());
         } else {
-            self.note("Bir montaja en çok 40 klip girer", true);
+            v.push(p.into());
         }
+    }
+
+    /// Shift ile tıklama: son seçilenden bu klibe kadar olanların hepsini ekler.
+    pub fn pick_range(&mut self, p: &Path) {
+        let list = self.visible();
+        let at = |p: &Path| list.iter().position(|&i| self.lib.clips[i].path == p);
+        let ends = self.picked.as_ref().and_then(|v| v.last()).and_then(|q| at(q)).zip(at(p));
+        let Some((a, b)) = ends else { return self.toggle_pick(p) };
+        let mut new: Vec<PathBuf> = list[a.min(b)..=a.max(b)].iter().map(|&i| self.lib.clips[i].path.clone()).collect();
+        if a > b {
+            new.reverse();
+        }
+        let v = self.picked.get_or_insert_default();
+        new.retain(|x| !v.contains(x));
+        v.append(&mut new);
     }
 
     pub fn neighbour(&self, p: &Path, d: isize) -> Option<Clip> {
@@ -389,7 +414,7 @@ impl App {
         if let Some(r) = self.finding.as_ref().and_then(|r| r.try_recv().ok()) {
             self.finding = None;
             match r {
-                Ok(f) if f.is_empty() => self.note(format!("{} SteelSeries klibinin hepsi zaten burada", f.already), false),
+                Ok(f) if f.is_empty() => self.note(trf!("{} SteelSeries klibinin hepsi zaten burada", "All {} SteelSeries clips are already here", f.already), false),
                 Ok(f) => self.dialog = Some(super::dialogs::Dialog::Import(Some(f))),
                 Err(e) => self.note(e, true),
             }
@@ -403,7 +428,13 @@ impl App {
             } else if w == Pick::Image {
                 if let (Some(e), Some(p)) = (&mut self.editor, p) {
                     if let Err(e) = e.add_image(&p) {
-                        self.note(format!("Resim eklenemedi: {e}"), true);
+                        self.note(trf!("Resim eklenemedi: {e}", "Could not add picture: {e}"), true);
+                    }
+                }
+            } else if w == Pick::Sound {
+                if let (Some(e), Some(p)) = (&mut self.editor, p) {
+                    if let Err(e) = e.add_sound_file(&p, &self.cfg) {
+                        self.note(trf!("Ses eklenemedi: {e}", "Could not add sound: {e}"), true);
                     }
                 }
             } else if let Some(p) = p.map(|p| p.to_string_lossy().into_owned()) {
@@ -412,7 +443,7 @@ impl App {
                         self.cfg.clips_dir = p;
                         self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
                     }
-                    Pick::Image | Pick::Music => {}
+                    Pick::Image | Pick::Music | Pick::Sound => {}
                     Pick::GameExe => {
                         self.cfg.games_blocked.retain(|x| !x.eq_ignore_ascii_case(&p));
                         if !self.cfg.games_added.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
@@ -460,8 +491,11 @@ impl App {
                 Page::Clips if self.session.is_some() => self.session_page(ui),
                 Page::Clips => self.clips_page(ui),
                 Page::Capture => self.capture_page(ui),
+                Page::Auto => self.auto_page(ui),
                 Page::Mic => self.mic_page(ui),
                 Page::Games => self.games_page(ui),
+                Page::Share => self.share_page(ui),
+                Page::General => self.general_page(ui),
                 });
             });
         }
@@ -478,7 +512,7 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(if fast { 100 } else { 1000 }));
     }
 
-    /// Sol menü: logo ve ad, sayfalar; altta fareye bakan büyük göz
+    /// Sol menü: logo ve ad, klipler, "Ayarlar" başlığı altında ayar sayfaları; altta fareye bakan, tıklanınca kırpılan büyük göz
     fn nav(&mut self, ui: &mut Ui) {
         let all = ui.max_rect().expand2(vec2(10.0, 16.0));
         let w = ui.available_width();
@@ -488,19 +522,33 @@ impl App {
         }
         let blink = ease(ui.ctx(), self.blink, 0.1, 0.9);
         logo(ui.painter(), Rect::from_min_size(r.min + vec2(4.0, 3.0), vec2(38.0, 38.0)), blink);
-        ui.painter().text(r.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, "RustMoment", FontId::new(17.0, semi()), TEXT);
+        ui.painter().text(r.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, "RustMoments", FontId::new(17.0, semi()), TEXT);
         ui.add_space(16.0);
         ui.spacing_mut().item_spacing.y = 4.0;
-        let pages = [(Page::Clips, ic::CLIPS, "Klipler"), (Page::Capture, ic::CAPTURE, "Kayıt"), (Page::Mic, ic::VOLUME, "Ses"), (Page::Games, ic::GAME, "Oyunlar")];
+        let pages = [
+            (Page::Clips, ic::CLIPS, tr!("Klipler", "Clips")),
+            (Page::Capture, ic::CAPTURE, tr!("Kayıt", "Recording")),
+            (Page::Auto, ic::SMILE, tr!("Otomatik klip", "Auto clip")),
+            (Page::Mic, ic::VOLUME, tr!("Ses", "Audio")),
+            (Page::Games, ic::GAME, tr!("Oyunlar", "Games")),
+            (Page::Share, ic::SHARE, tr!("Paylaşım", "Sharing")),
+            (Page::General, ic::GEAR, tr!("Genel", "General")),
+        ];
         // Seçim zemini sayfadan sayfaya kayar
         let top = ui.cursor().min;
-        let h = 46.0;
+        // Klipler'den sonra gelen "Ayarlar" başlığının yüksekliği
+        let (h, head) = (42.0, 46.0);
         let now = pages.iter().position(|p| p.0 == self.page).unwrap_or(0) as f32;
-        let y = follow(ui.ctx(), Id::new("nav-secim"), now * (h + 4.0), 20.0);
+        let y = follow(ui.ctx(), Id::new("nav-secim"), now * (h + 4.0) + if now > 0.0 { head + 4.0 } else { 0.0 }, 20.0);
         let sel = Rect::from_min_size(top + vec2(0.0, y), vec2(w, h));
         ui.painter().rect_filled(sel, 8, SIDE.lerp_to_gamma(BRAND, 0.26));
         ui.painter().rect_filled(Rect::from_min_size(sel.min + vec2(0.0, 9.0), vec2(4.0, h - 18.0)), 2, BRAND);
-        for (p, i, t) in pages {
+        for (n, (p, i, t)) in pages.into_iter().enumerate() {
+            if n == 1 {
+                let (r, _) = ui.allocate_exact_size(vec2(w, head), Sense::hover());
+                ui.painter().hline(r.x_range().shrink(6.0), r.top() + 9.0, Stroke::new(1.0_f32, LINE));
+                ui.painter().text(pos2(r.left() + 14.0, r.bottom() - 13.0), Align2::LEFT_CENTER, tr!("Ayarlar", "Settings"), FontId::new(12.5, semi()), DIM);
+            }
             let on = self.page == p;
             let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             let resp = sure(resp);
@@ -514,12 +562,32 @@ impl App {
                 self.go(p);
             }
         }
-        // Süs: tıklanmaz, panelin altında ortalı durur
+        // Süs: panelin altında ortalı durur; tıklanınca gözünü kapatıp açar, başka bir şey yapmaz
         let k = 2.7;
         let o = pos2(all.center().x - 32.0 * k, all.bottom() - 30.0 - 47.0 * k);
+        // Kısa pencerede menünün üstüne binmesin
+        if o.y + 16.0 * k < ui.cursor().top() + 8.0 {
+            return;
+        }
         let to = ui.ctx().pointer_latest_pos().map_or(Vec2::ZERO, |m| (m - (o + vec2(33.0, 32.0) * k)) / 90.0).clamp(vec2(-4.0, -1.0), vec2(4.0, 1.0));
         let look = vec2(follow(ui.ctx(), Id::new("goz-x"), to.x, 9.0), follow(ui.ctx(), Id::new("goz-y"), to.y, 9.0));
-        eye(ui.painter(), o, k, SIDE.lerp_to_gamma(BRAND, 0.5), SIDE, blink, look);
+        const WINK: f32 = 0.42;
+        let turn = |w: Option<Instant>| w.map_or(1.0, |w| (w.elapsed().as_secs_f32() / WINK).min(1.0));
+        let r = Rect::from_min_max(o + vec2(4.0, 16.0) * k, o + vec2(60.0, 50.0) * k);
+        if ui.interact(r, Id::new("goz"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            // Açılırken yeniden basılırsa olduğu yerden kapanır, kapanırken basılırsa sürer
+            let t = turn(self.wink);
+            if t > 0.5 {
+                self.wink = Some(Instant::now() - Duration::from_secs_f32((1.0 - t) * WINK));
+            }
+        }
+        let wink = turn(self.wink);
+        if wink < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        // İkisinden hangisi daha kapalıysa o
+        let turn = if (wink - 0.5).abs() < (blink - 0.5).abs() { wink } else { blink };
+        eye(ui.painter(), o, k, SIDE.lerp_to_gamma(BRAND, 0.5), SIDE, turn, look);
     }
 
     /// Klipler sayfasının üstündeki süzgeçler: hepsi, favoriler ve sığdığı kadar oyun; kalanı menüde
@@ -530,14 +598,14 @@ impl App {
         let mut pick = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if chip(ui, "Tümü", self.filter.is_empty() && !self.fav_only && !self.auto_only).clicked() {
+            if chip(ui, tr!("Tümü", "All"), self.filter.is_empty() && !self.fav_only && !self.auto_only).clicked() {
                 pick = Some((String::new(), 0));
             }
-            if chip(ui, "Favoriler", self.fav_only).clicked() {
+            if chip(ui, tr!("Favoriler", "Favorites"), self.fav_only).clicked() {
                 pick = Some((String::new(), 1));
             }
             if self.auto_only || self.lib.clips.iter().any(|c| c.auto) {
-                if chip(ui, "Otomatik", self.auto_only).on_hover_text("Tepkilerinden kendiliğinden alınanlar").clicked() {
+                if chip(ui, tr!("Otomatik", "Auto"), self.auto_only).on_hover_text(tr!("Tepkilerinden kendiliğinden alınanlar", "Saved automatically from your reactions")).clicked() {
                     pick = Some((String::new(), 2));
                 }
             }
@@ -557,7 +625,7 @@ impl App {
             if rest.peek().is_some() {
                 let rest: Vec<_> = rest.collect();
                 let here = rest.iter().any(|g| g.0 == self.filter);
-                let text = if here { self.filter.clone() } else { format!("{} oyun daha", rest.len()) };
+                let text = if here { self.filter.clone() } else { trf!("{} oyun daha", "{} more", rest.len()) };
                 let mut text = text.chars().take(18).collect::<String>().trim_end().to_string();
                 if here && text != self.filter {
                     text.push('…');
@@ -599,9 +667,9 @@ impl App {
         let Some(v) = self.fresh.clone() else { return };
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 52.0), Sense::hover());
         ui.painter().rect(r, 14, CARD.lerp_to_gamma(ACCENT, 0.18), Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
-        ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, format!("Yeni sürüm hazır: {v}"), FontId::new(14.0, semi()), TEXT);
+        ui.painter().text(r.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, trf!("Yeni sürüm hazır: {v}", "New version ready: {v}"), FontId::new(14.0, semi()), TEXT);
         let mut b = ui.new_child(UiBuilder::new().id_salt("yeni-surum").max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
-        if button(&mut b, ic::REFRESH, "Yeniden başlat", Some(ACCENT), true).on_hover_text("Klipler ve ayarlar yerinde kalır; süren kayıt kesilmez").clicked() {
+        if button(&mut b, ic::REFRESH, tr!("Yeniden başlat", "Restart"), Some(ACCENT), true).on_hover_text(tr!("Klipler ve ayarlar yerinde kalır; süren kayıt kesilmez", "Your clips and settings stay; a running recording is not interrupted")).clicked() {
             self.renew = true;
             ui.ctx().request_repaint();
         }
@@ -614,42 +682,47 @@ impl App {
         let on = matches!(s.state, State::Buffering | State::Recording);
         let rec = s.state == State::Recording;
         let (c, t) = if !self.alive {
-            (RED, "Kayıt kapalı")
+            (RED, tr!("Kayıt kapalı", "Recording is off"))
         } else {
             match s.state {
-                State::Idle => (DIM, "Oyun bekleniyor"),
-                State::Buffering => (GREEN, "Hazır"),
-                State::Recording => (RED, "Kaydediliyor"),
-                State::Disabled => (DIM, "Duraklatıldı"),
+                State::Idle => (DIM, tr!("Oyun bekleniyor", "Waiting for a game")),
+                State::Buffering => (GREEN, tr!("Hazır", "Ready")),
+                State::Recording => (RED, tr!("Kaydediliyor", "Recording")),
+                State::Disabled => (DIM, tr!("Duraklatıldı", "Paused")),
             }
         };
+        let screens = if self.alive && self.cfg.mode == crate::config::CaptureMode::Desktop { self.monitors(ui.ctx()) } else { None };
         let sub = if !self.alive {
-            "Arka plan servisi çalışmıyor".into()
+            tr!("Arka plan servisi çalışmıyor", "The background service is not running").into()
         } else if !s.error.is_empty() {
             s.error.clone()
         } else if on {
-            if rec { format!("{} · {}", crate::util::fmt_time(s.record_secs as f64), s.game) } else { s.game.clone() }
+            if rec { format!("{} · {}", crate::util::fmt_time(s.record_secs as f64), s.game) } else if let Some((all, at)) = &screens { format!("{} · {}", s.game, all[*at].label(*at)) } else { s.game.clone() }
         } else if s.state == State::Disabled {
-            "Yakalama kapalı".into()
+            tr!("Yakalama kapalı", "Capture is off").into()
         } else {
-            "Otomatik başlar".to_string()
+            tr!("Otomatik başlar", "Starts automatically").to_string()
         };
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(w - 8.0, 58.0), Sense::hover());
         ui.painter().rect_filled(r, 14, CARD);
         let mut b = ui.new_child(UiBuilder::new().id_salt("durum-sag").max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
         if self.alive {
-            toggle(&mut b, &mut self.cfg.enabled).on_hover_text("Oyunları yakala");
+            toggle(&mut b, &mut self.cfg.enabled).on_hover_text(tr!("Oyunları yakala", "Capture games"));
             b.add_space(4.0);
-            let rt = if rec { format!("Kaydı durdur · {}", crate::util::fmt_time(s.record_secs as f64)) } else { "Kaydı başlat".into() };
-            if button(&mut b, ic::RECORD, &rt, rec.then_some(RED), s.state != State::Disabled).on_hover_text(format!("Uzun kayıt ({})", self.cfg.hotkey_record.label())).clicked() {
+            let rt = if rec { trf!("Kaydı durdur · {}", "Stop recording · {}", crate::util::fmt_time(s.record_secs as f64)) } else { tr!("Kaydı başlat", "Start recording").into() };
+            if button(&mut b, ic::RECORD, &rt, rec.then_some(RED), s.state != State::Disabled).on_hover_text(trf!("Uzun kayıt ({})", "Long recording ({})", self.cfg.hotkey_record.label())).clicked() {
                 ipc::send(Cmd::ToggleRecord);
             }
-            let tip = if on { format!("Son {} saniyeyi kaydeder", self.cfg.clip_seconds) } else { "Bir oyun açılınca kullanılabilir".into() };
-            if button(&mut b, ic::SAVE, &format!("Klip al · {}", self.cfg.hotkey_clip.label()), Some(ACCENT), on).on_hover_text(tip).clicked() {
+            let tip = if on { trf!("Son {} saniyeyi kaydeder", "Saves the last {} seconds", self.cfg.clip_seconds) } else { tr!("Bir oyun açılınca kullanılabilir", "Available when a game is open").into() };
+            if button(&mut b, ic::SAVE, &trf!("Klip al · {}", "Save clip · {}", self.cfg.hotkey_clip.label()), Some(ACCENT), on).on_hover_text(tip).clicked() {
                 ipc::send(Cmd::SaveClip);
             }
-        } else if button(&mut b, "", "Kaydı aç", Some(ACCENT), true).clicked() {
+            if let Some((all, at)) = screens {
+                b.add_space(4.0);
+                self.monitor_map(&mut b, &all, at, vec2(120.0, 54.0), !rec);
+            }
+        } else if button(&mut b, "", tr!("Kaydı aç", "Turn on"), Some(ACCENT), true).clicked() {
             if let Err(e) = spawn_self(&["--daemon"]) {
                 self.note(e.to_string(), true);
             }
@@ -667,7 +740,7 @@ impl App {
         let p = ui.painter().with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(6.0, 0.0)));
         p.text(r.left_top() + vec2(36.0, 20.0), Align2::LEFT_CENTER, t, FontId::new(13.5, semi()), TEXT);
         p.text(r.left_top() + vec2(36.0, 39.0), Align2::LEFT_CENTER, &sub, FontId::proportional(12.0), if s.error.is_empty() { DIM } else { ORANGE });
-        let info = if on { format!("{sub}\n{}x{} · {:.0} fps · son {} sn hazır\n{} · atlanan kare: {}", s.width, s.height, s.fps, s.buffer_secs, s.encoder, s.dropped) } else { sub };
+        let info = if on { trf!("{sub}\n{}x{} · {:.0} fps · son {} sn hazır\n{} · atlanan kare: {}", "{sub}\n{}x{} · {:.0} fps · last {} sec ready\n{} · skipped frames: {}", s.width, s.height, s.fps, s.buffer_secs, s.encoder, s.dropped) } else { sub };
         ui.interact(r, ui.id().with("durum"), Sense::hover()).on_hover_text(info);
     }
 
@@ -718,10 +791,10 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(strong(&j.label, 13.5));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, ic::CLOSE, "İptal", true).clicked() {
+                            if icon_button(ui, ic::CLOSE, tr!("İptal", "Cancel"), true).clicked() {
                                 j.pr.cancel.store(true, Ordering::Relaxed);
                             }
-                            ui.label(dim(format!("%{:.0}", f * 100.0)));
+                            ui.label(dim(trf!("%{:.0}", "{:.0}%", f * 100.0)));
                         });
                     });
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());

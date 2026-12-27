@@ -37,7 +37,7 @@ fn act(ui: &mut Ui, ico: &str, tip: &str, color: Color32) -> bool {
 
 /// "Otomatik" etiketi; yerini döndürür
 pub fn auto_tag(p: &Painter, at: Pos2) -> Rect {
-    let g = p.layout_no_wrap("Otomatik".into(), FontId::new(12.0, semi()), TEXT);
+    let g = p.layout_no_wrap(tr!("Otomatik", "Auto").into(), FontId::new(12.0, semi()), TEXT);
     let r = Rect::from_min_size(at, g.size() + vec2(14.0, 6.0));
     p.rect_filled(r, 7, BRAND.gamma_multiply(0.92));
     p.galley(at + vec2(7.0, 3.0), g, TEXT);
@@ -52,16 +52,7 @@ impl App {
         if v.is_empty() {
             return;
         }
-        let mut ok = 0;
-        for p in &v {
-            match self.remove_clip(p) {
-                Ok(()) => ok += 1,
-                Err(e) => self.note(format!("Silinemedi: {e}"), true),
-            }
-        }
-        if ok > 0 {
-            self.note(format!("{ok} klip Geri Dönüşüm Kutusu'na taşındı"), false);
-        }
+        self.remove_clips(&Vec::from_iter(v));
     }
 
     pub fn leave_session(&mut self) {
@@ -84,17 +75,17 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 50.0), Sense::hover());
             let mut b = ui.new_child(UiBuilder::new().id_salt("ozet-ust").max_rect(r).layout(Layout::right_to_left(Align::Center)));
             if !self.small {
-                leave = button(&mut b, ic::CLIPS, "Tüm klipler", None, true).clicked();
+                leave = button(&mut b, ic::CLIPS, tr!("Tüm klipler", "All clips"), None, true).clicked();
             }
-            let tip = if stars.is_empty() { "Bu oturumun klipleri tek videoda birleşir; yalnızca bazıları girsin istersen onları yıldızla" } else { "Yıldızladığın klipler tek videoda birleşir" };
-            let text = if stars.is_empty() { "Montaj yap".into() } else { format!("Montaj yap ({})", stars.len()) };
+            let tip = if stars.is_empty() { tr!("Bu oturumun klipleri tek videoda birleşir; yalnızca bazıları girsin istersen onları yıldızla", "Combines this session's clips into one video. Star clips to use only those") } else { tr!("Yıldızladığın klipler tek videoda birleşir", "Combines your starred clips into one video") };
+            let text = if stars.is_empty() { tr!("Montaj yap", "Make montage").into() } else { trf!("Montaj yap ({})", "Make montage ({})", stars.len()) };
             montage = button(&mut b, ic::FILM, &text, Some(ACCENT), !kept.is_empty()).on_hover_text(tip).clicked();
             if !auto.is_empty() {
-                sweep = button(&mut b, ic::DELETE, &format!("Otomatikleri sil ({})", auto.len()), None, true).on_hover_text("Yıldızladıkların kalır").clicked();
+                sweep = button(&mut b, ic::DELETE, &trf!("Otomatikleri sil ({})", "Delete auto clips ({})", auto.len()), None, true).on_hover_text(tr!("Yıldızladıkların kalır", "Starred clips are kept")).clicked();
             }
             let p = ui.painter().with_clip_rect(r.with_max_x(b.min_rect().left() - 10.0));
             let n = if self.lib.loading { self.session.as_ref().map_or(0, |s| s.info.clips.len()) } else { clips.len() };
-            p.text(r.left_top() + vec2(0.0, 13.0), Align2::LEFT_CENTER, format!("Bu oturumda {n} klip"), FontId::new(21.0, semi()), TEXT);
+            p.text(r.left_top() + vec2(0.0, 13.0), Align2::LEFT_CENTER, trf!("Bu oturumda {n} klip", "Clips from this session: {n}"), FontId::new(21.0, semi()), TEXT);
             p.text(r.left_top() + vec2(0.0, 38.0), Align2::LEFT_CENTER, format!("{game} · {sub}"), FontId::proportional(13.0), DIM);
         });
         ui.add_space(10.0);
@@ -104,15 +95,15 @@ impl App {
             ui.allocate_ui(vec2(ui.available_width(), room), |ui| self.session_cards(ui, &clips, &drop));
         } else {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), room), Layout::centered_and_justified(Direction::TopDown), |ui| {
-                ui.label(dim(if self.lib.loading { "Klipler yükleniyor…" } else { "Bu oturumdan klip kalmadı" }));
+                ui.label(dim(if self.lib.loading { tr!("Klipler yükleniyor…", "Loading clips…") } else { tr!("Bu oturumdan klip kalmadı", "No clips left from this session") }));
             });
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(8.0);
             toggle(ui, &mut self.cfg.summary);
-            ui.label(dim("Oyun kapanınca göster"));
+            ui.label(dim(tr!("Oyun kapanınca göster", "Show when a game closes")));
             if !drop.is_empty() {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(RichText::new(format!("Kapatınca {} klip silinecek", drop.len())).color(ORANGE)));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(RichText::new(trf!("Kapatınca {} klip silinecek", "To be deleted on close: {}", drop.len())).color(ORANGE)));
             }
         });
         if sweep {
@@ -183,23 +174,23 @@ impl App {
                         let bar = Rect::from_min_max(pos2(img.left() + 12.0, img.bottom()), rect.right_bottom() - vec2(6.0, 0.0));
                         let when = fmt_date(c.time);
                         let hour = when.rsplit(' ').next().unwrap_or_default();
-                        p.text(bar.left_center(), Align2::LEFT_CENTER, if gone { "Silinecek" } else { hour }, FontId::new(13.5, semi()), if gone { ORANGE } else { TEXT });
+                        p.text(bar.left_center(), Align2::LEFT_CENTER, if gone { tr!("Silinecek", "Will be deleted") } else { hour }, FontId::new(13.5, semi()), if gone { ORANGE } else { TEXT });
                         let mut b = ui.new_child(UiBuilder::new().id_salt(("islem", &c.path)).max_rect(bar).layout(Layout::right_to_left(Align::Center)));
                         b.spacing_mut().item_spacing.x = 2.0;
                         if gone {
-                            if act(&mut b, ic::UNDO, "Silme, kalsın", TEXT) {
+                            if act(&mut b, ic::UNDO, tr!("Silme, kalsın", "Keep it"), TEXT) {
                                 self.session.as_mut().map(|s| s.drop.remove(&c.path));
                             }
                             continue;
                         }
-                        if act(&mut b, ic::DELETE, "Sil", DIM) {
+                        if act(&mut b, ic::DELETE, tr!("Sil", "Delete"), DIM) {
                             self.session.as_mut().map(|s| s.drop.insert(c.path.clone()));
                         }
-                        if act(&mut b, ic::SHARE, "Discord'da paylaş", DIM) {
+                        if act(&mut b, ic::SHARE, tr!("Discord'da paylaş", "Share on Discord"), DIM) {
                             self.share_clip(&c.path, c.dur);
                         }
                         let fav = self.meta.fav(&c.path);
-                        if act(&mut b, if fav { ic::STAR_ON } else { ic::STAR }, if fav { "Favorilerden çıkar" } else { "Favorilere ekle" }, if fav { GOLD } else { DIM }) {
+                        if act(&mut b, if fav { ic::STAR_ON } else { ic::STAR }, if fav { tr!("Favorilerden çıkar", "Remove from favorites") } else { tr!("Favorilere ekle", "Add to favorites") }, if fav { GOLD } else { DIM }) {
                             self.meta.edit(&c.path, |m| m.fav = !m.fav);
                         }
                         if resp.clicked() && self.dialog.is_none() {

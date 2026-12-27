@@ -6,6 +6,9 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
 use winit::event_loop::EventLoopProxy;
 
+/// Basılı tutulan Shift
+pub static SHIFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub enum Step {
     Events(Vec<Event>),
     Shot(PathBuf),
@@ -32,6 +35,10 @@ pub fn listen(proxy: EventLoopProxy<Repaint>) -> Receiver<Step> {
                     let modifiers = if ctrl { Modifiers::COMMAND | Modifiers::CTRL } else { Modifiers::NONE };
                     let key = Key::from_name(name).expect("tuş adı");
                     Step::Events(vec![true, false].into_iter().map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).collect())
+                }
+                "shift" => {
+                    SHIFT.store(v == "1", std::sync::atomic::Ordering::Relaxed);
+                    Step::Events(vec![])
                 }
                 "shot" => Step::Shot(v.into()),
                 _ => continue,

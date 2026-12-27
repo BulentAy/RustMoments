@@ -11,7 +11,7 @@ Play as usual, press a key when something great happens, and the last moments ar
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-2b2d31?style=flat-square)
 ![Made with Rust](https://img.shields.io/badge/made%20with-Rust-2b2d31?style=flat-square)
 
-### [Download for Windows](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoment-Setup.exe)
+### [Download for Windows](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoments-Setup.exe)
 
 [Features](#features) · [Getting started](#getting-started) · [Shortcuts](#shortcuts) · [FAQ](#faq) · [Building](#building-from-source)
 
@@ -32,23 +32,28 @@ Play as usual, press a key when something great happens, and the last moments ar
 |  |  |
 | :---: | :---: |
 | <img src="assets/readme/editor.webp" alt="Clip editor"><br>**Editor** with separate game, chat and microphone tracks | <img src="assets/readme/montage.webp" alt="Montage maker"><br>**Montage** built from your best moments |
+| <img src="assets/readme/auto-clip.webp" alt="Automatic clip settings"><br>**Automatic clips** when you laugh or shout | <img src="assets/readme/select.webp" alt="Selecting several clips"><br>**Select many clips** to delete or combine at once |
 
 ### Record
 
-- Detects games on its own, or captures the whole screen if you prefer.
+- Detects games on its own, or captures the whole screen on the monitor you choose.
 - Saves the last 10 seconds to 10 minutes with one key. A second key starts and stops a longer recording.
 - Keeps recording when you Alt+Tab; the picture holds the last game frame while the sound continues.
 - H.264 or HEVC, with adjustable resolution, frame rate and bitrate.
 
 ### Automatic clips
 
-- Saves the moment when you laugh, shout, or your voice chat erupts. It works in every game.
-- Learns your normal speaking voice. The audio is analyzed on your PC and never leaves it.
+- Recognizes real laughter and shouting, and is tuned to ignore talking and whistling. It works in every game.
+- Listens to you, your voice chat, or both. The audio is analyzed on your PC and never leaves it.
 - After you close a game, a summary shows the clips from that session. Keep, delete, share or turn them into a montage.
 
 ### Edit
 
 - Trim, split, cut out the middle, add text, and switch to formats such as 9:16.
+- Add one of 23 sound effects, such as an air horn, a sad trombone or a record scratch, or bring your own sound file.
+- Change a voice to high, deep or robot, separately for your microphone and the voice chat.
+- Add meme text at the top and bottom with one click.
+- Cut the gaps with one click: keep talking and action, or only the talking. You can undo it or adjust every cut.
 - Turn game, chat and microphone sound up or down separately, even after recording.
 - Cover anything you do not want to show with a picture or a solid box.
 - The original file is never changed.
@@ -62,21 +67,19 @@ Play as usual, press a key when something great happens, and the last moments ar
 ### Share and organize
 
 - Shrinks a clip to the size you choose, then copies it for Discord or sends it straight to a channel through a webhook.
-- Filter by game, search and mark favorites.
+- Filter by game, search, mark favorites, and delete several clips in one go.
 - Imports SteelSeries Moments clips with their games, dates, trims and volume settings. The originals stay untouched.
 
 ## Getting started
 
-1. Download and run **[RustMoment-Setup.exe](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoment-Setup.exe)**. Administrator rights are not needed.
+1. Download and run **[RustMoments-Setup.exe](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoments-Setup.exe)**. Administrator rights are not needed.
 2. Start a game.
 3. Press <kbd>Alt</kbd> + <kbd>F10</kbd> when something happens. The clip appears in the RustMoments window.
 
 **Requirements:** Windows 10 version 2004 or newer, and a graphics card with a hardware video encoder.
 
 > [!NOTE]
-> RustMoments is not digitally signed, so Windows may show a "Windows protected your PC" message the first time you open it.
->
-> The current release (0.7.0) is in Turkish. English is coming in the next version, and the screenshots above already show it.
+> RustMoments is not digitally signed, so Windows may show a "Windows protected your PC" message the first time you open it. The app opens in English; Turkish is available in **General → Language**.
 
 ## Shortcuts
 
@@ -84,6 +87,9 @@ Play as usual, press a key when something great happens, and the last moments ar
 | --- | --- | --- |
 | In game | <kbd>Alt</kbd> + <kbd>F10</kbd> | Save the last moments as a clip |
 | In game | <kbd>Alt</kbd> + <kbd>F9</kbd> | Start or stop a manual recording |
+| Library | <kbd>Ctrl</kbd> + click | Select a clip |
+| Library | <kbd>Shift</kbd> + click | While selecting: add every clip in between |
+| Library | <kbd>Delete</kbd> | Delete the selected clips (asks first) |
 | Editor | <kbd>Space</kbd> | Play or pause |
 | Editor | <kbd>S</kbd>, <kbd>Delete</kbd> | Split, remove the selected part |
 | Editor | <kbd>Ctrl</kbd> + <kbd>Z</kbd>, <kbd>Ctrl</kbd> + <kbd>Y</kbd> | Undo, redo |
@@ -107,7 +113,7 @@ The in-game keys can be changed in the settings. A key for switching between gam
 <details>
 <summary><b>Where are my clips?</b></summary>
 
-In `Videos\RustMoment`, sorted into one folder per game. Settings and logs are in `%APPDATA%\RustMoment`.
+In `Videos\RustMoments`, sorted into one folder per game. Settings and logs are in `%APPDATA%\RustMoments`.
 </details>
 
 <details>
@@ -150,11 +156,15 @@ cargo test --lib
 <details>
 <summary>Packaging and releasing</summary>
 
-- `paketle.ps1` builds `RustMoment.exe` and the `RustMoment-Setup.exe` installer.
+- `paketle.ps1` builds `RustMoments.exe` and the `RustMoments-Setup.exe` installer.
 - `yayinla.ps1` publishes the version in `Cargo.toml` as a GitHub release.
 - `cargo build --profile fast --features uitest` builds a version that automated interface tests can control.
 </details>
 
-## Trademarks
+## Credits
+
+Laughter and shouting are recognized with a reduced version of Google's [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) model (Apache 2.0, [license text](assets/YAMNET-LICENSE.txt)).
+
+The built-in sound effects are CC0 recordings from Freesound and BigSoundBank ([sources](assets/sesler/SOURCES.md)).
 
 RustMoments is an independent project. It is not affiliated with or endorsed by SteelSeries or Discord. All trademarks belong to their owners.

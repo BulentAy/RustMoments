@@ -155,7 +155,7 @@ pub fn listen(r: &mut AudioReader, check: &dyn Fn() -> Res<()>) -> Res<Beats> {
         }
     }
     if at < 48000 * 5 {
-        return Err("Müzik çok kısa; en az 5 saniye olmalı".into());
+        return Err(tr!("Müzik çok kısa; en az 5 saniye olmalı", "The music is too short; it must be at least 5 seconds").into());
     }
     Ok(track(e))
 }

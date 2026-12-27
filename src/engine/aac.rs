@@ -32,11 +32,11 @@ impl Aac {
             };
             let o = mk(&MFAudioFormat_AAC).ctx("AAC")?;
             o.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bitrate / 8).ctx("AAC")?;
-            mft.SetOutputType(0, &o, 0).ctx("AAC çıkış")?;
+            mft.SetOutputType(0, &o, 0).ctx(tr!("AAC çıkış", "AAC output"))?;
             let i = mk(&MFAudioFormat_PCM).ctx("AAC")?;
             i.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).ctx("AAC")?;
             i.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192000).ctx("AAC")?;
-            mft.SetInputType(0, &i, 0).ctx("AAC giriş")?;
+            mft.SetInputType(0, &i, 0).ctx(tr!("AAC giriş", "AAC input"))?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).ctx("AAC")?;
             let n = mft.GetOutputStreamInfo(0).ctx("AAC")?.cbSize.max(8192);
             Ok(Self { mft, inb: MFCreateMemoryBuffer(4 * FRAME as u32).ctx("AAC")?, outb: MFCreateMemoryBuffer(n).ctx("AAC")?, pcm: vec![0; FRAME * 2] })
@@ -61,7 +61,7 @@ impl Aac {
             s.AddBuffer(&self.inb).ctx("AAC")?;
             s.SetSampleTime(pts).ctx("AAC")?;
             s.SetSampleDuration(FRAME_100NS).ctx("AAC")?;
-            self.mft.ProcessInput(0, &s, 0).ctx("AAC giriş")?;
+            self.mft.ProcessInput(0, &s, 0).ctx(tr!("AAC giriş", "AAC input"))?;
             loop {
                 let o = MFCreateSample().ctx("AAC")?;
                 self.outb.SetCurrentLength(0).ctx("AAC")?;
@@ -73,7 +73,7 @@ impl Aac {
                 drop(ManuallyDrop::take(&mut b[0].pEvents));
                 match r {
                     Ok(()) => {
-                        let t = o.as_ref().and_then(|o| o.GetSampleTime().ok()).unwrap_or(pts) - FRAME_100NS; // encoder bir paket (1024 örnek) geriden gelir
+                        let t = o.as_ref().and_then(|o| o.GetSampleTime().ok()).unwrap_or(pts); // encoder geriden gelir ama paketi kendi anıyla damgalar
                         let (mut p, mut n) = (std::ptr::null_mut(), 0);
                         self.outb.Lock(&mut p, None, Some(&mut n)).ctx("AAC")?;
                         let r = if n > 0 { out(std::slice::from_raw_parts_mut(p, n as usize), t) } else { Ok(()) };
@@ -81,7 +81,7 @@ impl Aac {
                         r?;
                     }
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
-                    Err(e) => return Err(format!("AAC çıkış: {e}")),
+                    Err(e) => return Err(trf!("AAC çıkış: {e}", "AAC output: {e}")),
                 }
             }
         }

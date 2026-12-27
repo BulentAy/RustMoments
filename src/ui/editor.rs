@@ -8,20 +8,23 @@ use super::player::{Mix, Player};
 use super::theme::*;
 use crate::media::decode::waveform;
 use crate::media::export::{Aspect, Cover, Edit, TextItem};
+use crate::media::gaps::{hear, keep as kept, Keep};
 use crate::media::image::{load_scaled, save_image, Grabber};
+use crate::media::sfx::{Fx, Sound, What, LONGEST};
 use crate::media::text;
+use crate::media::voice::Voice;
 use crate::util::{config_dir, fmt_date, fmt_size, fmt_time, reveal_in_explorer, unique_path, Ctx, Res};
 use egui::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
 const VIDEO_TEX: u64 = 1;
 /// Sol sütun: kanal kartları + boşluk
-const LABEL_W: f32 = 184.0;
+const LABEL_W: f32 = 200.0;
 const RULER: f32 = 24.0;
 const CLIP_H: f32 = 34.0;
 const LANE_H: f32 = 46.0;
@@ -29,9 +32,15 @@ const GAP: f32 = 6.0;
 const TEXT_COL: Color32 = Color32::from_rgb(178, 150, 232);
 const COVER_COL: Color32 = Color32::from_rgb(64, 190, 206);
 const MAX_COVERS: usize = 8;
+const MAX_SOUNDS: usize = 24;
+
+/// Zaman çizelgesindeki parçalar (sn)
+type Parts = Vec<(f64, f64)>;
 
 enum Loaded {
     Wave(usize, Vec<f32>),
+    /// Boşlukları atma: o anki parçalar, aranan parçalar ve kalanlar
+    Gaps(Parts, Parts, Res<Parts>),
 }
 
 /// Editörden çıkış isteği
@@ -45,14 +54,14 @@ enum Drag {
     Scrub,
     SegStart(usize),
     SegEnd(usize),
-    /// Metin, resim ve kutular (`Edit::span` sırası)
+    /// Metin, resim, kutu ve efektler (`Edit::span` sırası)
     ItemStart(usize),
     ItemEnd(usize),
     ItemMove(usize, f64),
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
-struct TextKey(String, usize, u32, [u8; 3], bool, bool);
+struct TextKey(String, usize, u32, u32, [u8; 3], bool, bool);
 
 pub struct Editor {
     pub path: PathBuf,
@@ -67,7 +76,11 @@ pub struct Editor {
     text: Option<usize>,
     /// Seçili resim ya da kutu
     cover: Option<usize>,
-    /// Yan panel ve açık bölümleri: metin ya da örtü, tuval, ayrıntılar, paylaşım
+    /// Seçili ses efekti
+    sound: Option<usize>,
+    /// Dinlenen efekti durdurur
+    trial: Arc<AtomicBool>,
+    /// Yan panel ve açık bölümleri: seçili öğe, tuval, ayrıntılar, paylaşım
     panel: bool,
     open: [bool; 4],
     typing: bool,
@@ -79,7 +92,12 @@ pub struct Editor {
     /// Görüntünün ortasında beliren oynat/duraklat simgesi
     flash: Option<(Instant, bool)>,
     waves: HashMap<usize, Vec<f32>>,
+    tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
+    /// Boşluklar aranıyor
+    seeking: bool,
+    /// Son boşluk atmanın öncesi ve sonrası; öteki seçenek denenirse öncekinden başlanır
+    cut: Option<(Parts, Parts)>,
     stop: Arc<AtomicBool>,
     texts: HashMap<TextKey, (TextureHandle, Vec2)>,
     images: HashMap<String, Option<TextureHandle>>,
@@ -91,6 +109,7 @@ pub struct Editor {
 impl Drop for Editor {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.trial.store(true, Ordering::Relaxed);
     }
 }
 
@@ -100,7 +119,7 @@ pub(super) fn enter<R>(ui: &mut Ui, r: Rect, l: Layout, f: impl FnOnce(&mut Ui) 
 }
 
 fn cover_name(c: &Cover) -> &'static str {
-    if c.image.is_some() { "Resim" } else { "Renk kutusu" }
+    if c.image.is_some() { tr!("Resim", "Picture") } else { tr!("Renk kutusu", "Color box") }
 }
 
 /// Hazır renkler ve renk seçici
@@ -148,7 +167,7 @@ impl Editor {
             e
         });
         let (tx, rx) = channel();
-        let stop = Arc::new(AtomicBool::new(false));
+        let (keep, stop) = (tx.clone(), Arc::new(AtomicBool::new(false)));
         let (ctx, path, dur, st) = (app.ctx.clone(), c.path.clone(), player.info.duration, stop.clone());
         let tracks: Vec<usize> = edit.audio.iter().map(|a| a.index).collect();
         std::thread::spawn(move || {
@@ -181,13 +200,18 @@ impl Editor {
             seg: 0,
             text: None,
             cover: None,
+            sound: None,
+            trial: Arc::default(),
             panel: true,
             open: [true, false, true, false],
             typing: false,
             // Otomatik denemeler hoparlörden ses çıkarmasın
             silent: std::env::var_os("RUSTMOMENT_BACKGROUND").is_some() && std::env::var_os("RUSTMOMENT_OUT").is_none(),
             waves: HashMap::new(),
+            tx: keep,
             rx,
+            seeking: false,
+            cut: None,
             stop,
             texts: HashMap::new(),
             images: HashMap::new(),
@@ -208,7 +232,7 @@ impl Editor {
     }
 
     fn sync(&self) {
-        self.player.set_mix(Mix { segments: self.edit.segments.clone(), tracks: self.edit.audio.iter().map(|a| (a.index, if a.muted { 0.0 } else { a.volume })).collect() });
+        self.player.set_mix(Mix { segments: self.edit.segments.clone(), tracks: self.edit.audio.iter().map(|a| (a.index, if a.muted { 0.0 } else { a.volume }, a.voice)).collect(), sounds: self.edit.sounds.clone() });
     }
 
     pub fn edited(&self) -> Option<Edit> {
@@ -237,6 +261,7 @@ impl Editor {
         self.seg = self.seg.min(self.edit.segments.len() - 1);
         self.text = self.text.filter(|&t| t < self.edit.texts.len());
         self.cover = self.cover.filter(|&c| c < self.edit.covers.len());
+        self.sound = self.sound.filter(|&s| s < self.edit.sounds.len());
         self.sync();
     }
 
@@ -247,11 +272,58 @@ impl Editor {
         }
     }
 
+    /// Boş yerleri arka planda arar; sonuç `gaps_found` ile gelir.
+    fn find_gaps(&mut self, ctx: &Context, what: Keep) {
+        let mut e = self.edit.clone();
+        if let Some((before, _)) = self.cut.as_ref().filter(|c| c.1 == e.segments) {
+            e.segments = before.clone();
+        }
+        self.seeking = true;
+        let (tx, ctx, path, stop, now) = (self.tx.clone(), ctx.clone(), self.path.clone(), self.stop.clone(), self.edit.segments.clone());
+        std::thread::spawn(move || {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            }
+            let check = || if stop.load(Ordering::Relaxed) { Err(String::new()) } else { Ok(()) };
+            let r = hear(&path, &e, &check).map(|h| kept(&e.segments, &h, what));
+            let _ = tx.send(Loaded::Gaps(now, e.segments, r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn gaps_found(&mut self, now: Parts, before: Parts, r: Res<Parts>, app: &mut App) {
+        self.seeking = false;
+        let sum = |v: &Parts| v.iter().map(|s| s.1 - s.0).sum::<f64>();
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => return app.note(trf!("Klibin sesi okunamadı: {e}", "Could not read the clip's audio: {e}"), true),
+        };
+        // Aranırken klip kırpılmış ya da geri alınmışsa eski sonuç uygulanmaz
+        if self.edit.segments != now {
+            return app.note(tr!("Boşluklar aranırken klip değişti; yeniden dene", "The clip changed while looking for gaps; try again"), true);
+        }
+        if v.is_empty() {
+            return app.note(tr!("Klipte konuşma ya da belirgin bir ses bulunamadı", "No speech or distinct sound found in the clip"), true);
+        }
+        let gone = sum(&before) - sum(&v);
+        if gone < 0.5 {
+            return app.note(tr!("Atılacak boşluk yok", "There are no gaps to cut"), false);
+        }
+        app.note(trf!("{:.0} saniyelik boşluk atıldı (geri almak için Ctrl+Z)", "Cut {:.0} seconds of gaps (Ctrl+Z to undo)", gone), false);
+        self.cut = Some((before, v.clone()));
+        self.edit.segments = v;
+        self.seg = 0;
+        self.sync();
+        self.player.seek(self.edit.segments[0].0);
+    }
+
     fn remove_selected(&mut self) {
         if let Some(t) = self.text.take() {
             self.edit.texts.remove(t);
         } else if let Some(c) = self.cover.take() {
             self.edit.covers.remove(c);
+        } else if let Some(s) = self.sound.take() {
+            self.edit.sounds.remove(s);
         } else if self.edit.segments.len() > 1 {
             self.edit.segments.remove(self.seg);
             self.seg = self.seg.min(self.edit.segments.len() - 1);
@@ -261,19 +333,35 @@ impl Editor {
     /// Zaman çizelgesindeki öğeyi seçer
     fn select_item(&mut self, i: usize) {
         match i.checked_sub(self.edit.texts.len()) {
-            Some(c) => self.select_cover(c),
             None => self.select_text(i),
+            Some(c) => match c.checked_sub(self.edit.covers.len()) {
+                None => self.select_cover(c),
+                Some(s) => self.select_sound(s),
+            },
         }
     }
 
+    fn deselect(&mut self) {
+        (self.text, self.cover, self.sound) = (None, None, None);
+    }
+
+    fn select_sound(&mut self, i: usize) {
+        self.deselect();
+        self.sound = Some(i);
+        self.panel = true;
+        self.open[0] = true;
+    }
+
     fn select_cover(&mut self, i: usize) {
-        (self.text, self.cover) = (None, Some(i));
+        self.deselect();
+        self.cover = Some(i);
         self.panel = true;
         self.open[0] = true;
     }
 
     fn select_text(&mut self, i: usize) {
-        (self.text, self.cover) = (Some(i), None);
+        self.deselect();
+        self.text = Some(i);
         self.panel = true;
         self.open[0] = true;
     }
@@ -355,8 +443,13 @@ impl Editor {
     }
 
     pub fn ui(&mut self, ctx: &Context, app: &mut App) -> Option<Exit> {
-        while let Ok(Loaded::Wave(i, w)) = self.rx.try_recv() {
-            self.waves.insert(i, w);
+        while let Ok(l) = self.rx.try_recv() {
+            match l {
+                Loaded::Wave(i, w) => {
+                    self.waves.insert(i, w);
+                }
+                Loaded::Gaps(now, before, r) => self.gaps_found(now, before, r, app),
+            }
         }
         self.player.set_volume(if self.silent { 0.0 } else { app.cfg.preview_volume * app.cfg.preview_volume });
         let mut exit = None;
@@ -374,7 +467,7 @@ impl Editor {
                 exit = Some(e);
             }
         });
-        let n = (self.edit.audio.len() + self.edit.texts.len() + self.edit.covers.len()) as f32;
+        let n = (self.edit.audio.len() + self.rows().1) as f32;
         // Metin eklenip silinince şerit alanı yumuşakça büyür
         let h = 66.0 + RULER + CLIP_H + GAP + follow(ctx, Id::new("serit-boyu"), n * (LANE_H + GAP), 18.0) + 10.0;
         TopBottomPanel::bottom("zaman")
@@ -413,17 +506,17 @@ impl Editor {
         let mut exit = None;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if button(ui, ic::BACK, "Klipler", None, true).on_hover_text("Kliplere dön (Esc)").clicked() {
+            if button(ui, ic::BACK, tr!("Klipler", "Clips"), None, true).on_hover_text(tr!("Kliplere dön (Esc)", "Back to clips (Esc)")).clicked() {
                 exit = Some(Exit::Close);
             }
             ui.add_space(6.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if button(ui, ic::CLOSE, "", None, true).on_hover_text("Klibi kapat (Esc)").clicked() {
+                if button(ui, ic::CLOSE, "", None, true).on_hover_text(tr!("Klibi kapat (Esc)", "Close clip (Esc)")).clicked() {
                     exit = Some(Exit::Close);
                 }
                 ui.add_space(6.0);
-                for (d, i, t) in [(1, ic::RIGHT, "Sonraki klip (Page Down)"), (-1, ic::LEFT, "Önceki klip (Page Up)")] {
+                for (d, i, t) in [(1, ic::RIGHT, tr!("Sonraki klip (Page Down)", "Next clip (Page Down)")), (-1, ic::LEFT, tr!("Önceki klip (Page Up)", "Previous clip (Page Up)"))] {
                     let c = app.neighbour(&self.path, d);
                     if icon_button(ui, i, t, c.is_some()).clicked() {
                         exit = c.map(|c| Exit::Go(Box::new(c)));
@@ -434,14 +527,14 @@ impl Editor {
                 ui.label(dim(format!("{}p · {:.0} FPS · {}", i.width.min(i.height), i.fps, fmt_size(self.clip.size))).size(13.0)).on_hover_text(fmt_date(self.clip.time));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let fav = app.meta.get(&self.path).fav;
-                    let r = icon_button(ui, if fav { ic::STAR_ON } else { ic::STAR }, "Favori", true);
+                    let r = icon_button(ui, if fav { ic::STAR_ON } else { ic::STAR }, tr!("Favori", "Favorite"), true);
                     let on = hot(ui.ctx(), r.id.with("sari"), fav, 0.25);
                     ui.painter().text(r.rect.center(), Align2::CENTER_CENTER, ic::STAR_ON, FontId::new(16.0, icons()), GOLD.gamma_multiply(on));
                     if r.clicked() {
                         app.meta.edit(&self.path, |m| m.fav = !m.fav);
                     }
                     let r = ui.add(Label::new(strong(&self.name, 16.0)).truncate().sense(Sense::click()));
-                    if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Yeniden adlandır").clicked() {
+                    if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr!("Yeniden adlandır", "Rename")).clicked() {
                         app.dialog = Some(Dialog::Rename { path: self.path.clone(), name: self.name.clone() });
                     }
                 });
@@ -450,11 +543,11 @@ impl Editor {
         exit
     }
 
-    fn text_tex(&mut self, ctx: &Context, t: &TextItem, h_px: f32) -> Option<(TextureId, Vec2)> {
-        let px = (t.size * h_px).round().max(4.0) as u32;
-        let k = TextKey(t.text.clone(), t.font, px, t.color, t.outline, t.boxed);
+    fn text_tex(&mut self, ctx: &Context, t: &TextItem, size: Vec2) -> Option<(TextureId, Vec2)> {
+        let (w, h) = (size.x.round() as u32, size.y.round() as u32);
+        let k = TextKey(t.shown().into(), t.font, (t.size * 1e4) as u32, w << 16 | h, t.color, t.outline, t.boxed);
         if !self.texts.contains_key(&k) {
-            let i = text::raster(&t.text, text::FONTS[t.font], px as f32, t.color, t.outline, t.boxed).ok()?;
+            let i = t.image(w as f32, h as f32).ok()?;
             let s = vec2(i.w as f32, i.h as f32);
             self.texts.insert(k.clone(), (ctx.load_texture("metin", to_color(&i), TextureOptions::LINEAR), s));
         }
@@ -473,7 +566,7 @@ impl Editor {
         let bg = ui.interact(area, ui.id().with("onizleme"), Sense::click());
         // Basar basmaz: bırakmayı beklemek, eli hafif kayan tıklamaları kaçırıyordu
         if bg.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) && !Popup::is_any_open(ui.ctx()) {
-            (self.text, self.cover) = (None, None);
+            self.deselect();
             self.toggle_play();
         }
         let ppp = ui.ctx().pixels_per_point();
@@ -484,8 +577,9 @@ impl Editor {
             if t.text.trim().is_empty() || pos < t.start || pos >= t.end && self.text != Some(i) {
                 continue;
             }
-            let Some((id, s)) = self.text_tex(ui.ctx(), &t, r.height() * ppp) else { continue };
-            let tr = Rect::from_center_size(r.min + vec2(t.x, t.y) * r.size(), s / ppp);
+            let Some((id, s)) = self.text_tex(ui.ctx(), &t, r.size() * ppp) else { continue };
+            let (cx, cy) = t.center(s.x / ppp / r.width(), s.y / ppp / r.height());
+            let tr = Rect::from_center_size(r.min + vec2(cx, cy) * r.size(), s / ppp);
             ui.painter().with_clip_rect(r).image(id, tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             let resp = ui.interact(tr, ui.id().with(("metin", i)), Sense::click_and_drag());
             if resp.clicked() || resp.drag_started() {
@@ -494,8 +588,8 @@ impl Editor {
             if resp.dragged() {
                 let d = resp.drag_delta() / r.size();
                 let e = &mut self.edit.texts[i];
-                e.x = (e.x + d.x).clamp(0.0, 1.0);
-                e.y = (e.y + d.y).clamp(0.0, 1.0);
+                e.x = (cx + d.x).clamp(0.0, 1.0);
+                e.y = (cy + d.y).clamp(0.0, 1.0);
             }
             if self.text == Some(i) || resp.hovered() {
                 ui.painter().rect_stroke(tr, 3, Stroke::new(1.5_f32, ACCENT), StrokeKind::Outside);
@@ -591,18 +685,18 @@ impl Editor {
 
     pub fn add_image(&mut self, p: &Path) -> Res<()> {
         if self.edit.covers.len() >= MAX_COVERS {
-            return Err(format!("bir klibe en çok {MAX_COVERS} tane eklenir"));
+            return Err(trf!("bir klibe en çok {MAX_COVERS} tane eklenir", "a clip can have up to {MAX_COVERS}"));
         }
         let i = load_scaled(p, None)?;
         // Asıl resim taşınsa ya da silinse de klipteki kalır
-        let b = std::fs::read(p).ctx("okunamadı")?;
+        let b = std::fs::read(p).ctx(tr!("okunamadı", "could not read"))?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hash::hash(&b, &mut h);
         let dir = config_dir().join("resimler");
-        std::fs::create_dir_all(&dir).ctx("klasör")?;
+        std::fs::create_dir_all(&dir).ctx(tr!("klasör", "folder"))?;
         let to = dir.join(format!("{:016x}.{}", std::hash::Hasher::finish(&h), p.extension().unwrap_or_default().to_string_lossy().to_lowercase()));
         if !to.exists() {
-            std::fs::write(&to, b).ctx("kopyalanamadı")?;
+            std::fs::write(&to, b).ctx(tr!("kopyalanamadı", "could not copy"))?;
         }
         // Görüntünün üçte birine sığar, oranı bozulmaz
         let v = &self.player.info;
@@ -616,15 +710,15 @@ impl Editor {
         let Some(i) = self.cover else { return };
         let (dur, pos) = (self.player.info.duration, self.player.pos());
         let c = &mut self.edit.covers[i];
-        ui.label(dim("Görüntünün üstünde sürükle, kenarlarından boyutlandır."));
+        ui.label(dim(tr!("Görüntünün üstünde sürükle, kenarlarından boyutlandır.", "Drag it on the video and resize it from the edges.")));
         if c.image.is_none() {
-            ui.label(dim("Renk"));
+            ui.label(dim(tr!("Renk", "Color")));
             swatches(ui, &mut c.color);
         }
         let (a, b) = c.span(dur);
         let mut all = a.is_infinite() && b.is_infinite();
         ui.horizontal(|ui| {
-            ui.label("Video boyunca göster");
+            ui.label(tr!("Video boyunca göster", "Show for the whole video"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if toggle(ui, &mut all).changed() {
                     let start = pos.min((dur - 1.0).max(0.0));
@@ -633,9 +727,9 @@ impl Editor {
             });
         });
         if !all {
-            ui.label(dim("Süresini aşağıdaki şeridin uçlarından ayarla."));
+            ui.label(dim(tr!("Süresini aşağıdaki şeridin uçlarından ayarla.", "Set its timing with the ends of the bar below.")));
         }
-        if button(ui, ic::DELETE, "Sil", None, true).clicked() {
+        if button(ui, ic::DELETE, tr!("Sil", "Delete"), None, true).clicked() {
             self.edit.covers.remove(i);
             self.cover = None;
         }
@@ -654,7 +748,7 @@ impl Editor {
         let h = hot(ui.ctx(), r.id, r.hovered(), 0.14);
         ui.painter().rect_filled(b.shrink2(vec2(3.0, 0.0)), 8, CARD_HI.lerp_to_gamma(RAIL, 0.7 * h));
         chevron(ui.painter(), b.center(), std::f32::consts::FRAC_PI_2 * (1.0 - 2.0 * t), DIM.lerp_to_gamma(TEXT, h));
-        if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if self.panel { "Paneli gizle" } else { "Paneli göster" }).clicked() {
+        if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if self.panel { tr!("Paneli gizle", "Hide panel") } else { tr!("Paneli göster", "Show panel") }).clicked() {
             self.panel = !self.panel;
         }
         if t <= 0.0 {
@@ -667,12 +761,12 @@ impl Editor {
         ui.multiply_opacity(t);
         ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
             ui.set_width(ui.available_width() - 4.0);
-            ui.label(strong("Klip ayrıntıları", 16.0));
+            ui.label(strong(tr!("Klip ayrıntıları", "Clip details"), 16.0));
             ui.add_space(4.0);
             ui.separator();
             let mut open = self.open;
             if self.text.is_some() {
-                fold(ui, "Metin", &mut open[0], |ui| {
+                fold(ui, tr!("Metin", "Text"), &mut open[0], |ui| {
                     self.text_panel(ui);
                     ui.add_space(10.0);
                 });
@@ -685,28 +779,36 @@ impl Editor {
                 });
                 ui.separator();
             }
-            fold(ui, "Tuval boyutu", &mut open[1], |ui| {
-                segmented(ui, &mut self.edit.aspect, &Aspect::ALL);
-                ui.label(dim("9:16; TikTok, Shorts ve Reels için."));
+            if let Some(s) = self.sound {
+                let name = self.edit.sounds[s].what.label().to_string();
+                fold(ui, &name, &mut open[0], |ui| {
+                    self.sound_panel(ui, app);
+                    ui.add_space(10.0);
+                });
+                ui.separator();
+            }
+            fold(ui, tr!("Tuval boyutu", "Canvas size"), &mut open[1], |ui| {
+                segmented(ui, &mut self.edit.aspect, &Aspect::ALL.map(|a| (a, a.label())));
+                ui.label(dim(tr!("9:16; TikTok, Shorts ve Reels için.", "9:16; for TikTok, Shorts and Reels.")));
                 reveal(ui, ui.id().with("konum"), self.edit.aspect != Aspect::Original, |ui| {
-                    ui.label("Kırpma konumu");
+                    ui.label(tr!("Kırpma konumu", "Crop position"));
                     slider(ui, &mut self.edit.crop_pos, 0.0..=1.0, 0.5, 240.0, ACCENT);
                 });
                 ui.add_space(10.0);
             });
             ui.separator();
-            fold(ui, "Açıklama", &mut open[2], |ui| {
+            fold(ui, tr!("Açıklama", "Description"), &mut open[2], |ui| {
                 let mut d = app.meta.get(&self.path).desc.clone();
-                if ui.add(TextEdit::multiline(&mut d).desired_rows(3).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0)).background_color(CARD).hint_text("Bu klip hakkında bir not yaz")).changed() {
+                if ui.add(TextEdit::multiline(&mut d).desired_rows(3).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0)).background_color(CARD).hint_text(tr!("Bu klip hakkında bir not yaz", "Write a note about this clip"))).changed() {
                     app.meta.edit(&self.path, |m| m.desc = d);
                 }
                 ui.add_space(10.0);
             });
             ui.separator();
-            fold(ui, "Paylaşım geçmişi", &mut open[3], |ui| {
+            fold(ui, tr!("Paylaşım geçmişi", "Share history"), &mut open[3], |ui| {
                 let m = app.meta.get(&self.path);
                 if m.shares.is_empty() {
-                    ui.label(dim("Bu klip henüz paylaşılmadı."));
+                    ui.label(dim(tr!("Bu klip henüz paylaşılmadı.", "This clip has not been shared yet.")));
                 }
                 for (t, to) in m.shares.iter().rev() {
                     ui.label(to);
@@ -725,8 +827,115 @@ impl Editor {
         // Oynatma çizgisi kesilen yerdeyse ya da bölümün sonundaysa metin görünür kısma alınır
         let (a, d) = self.edit.segments[self.seg];
         let start = self.player.pos().clamp(a, (d - 1.0).max(a));
-        self.edit.texts.push(TextItem { text: "Metin".into(), font: 0, x: 0.5, y: 0.2, size: 0.09, color: [255; 3], outline: true, boxed: false, start, end: (start + 4.0).min(d) });
+        self.edit.texts.push(TextItem { text: tr!("Metin", "Text").into(), font: 0, x: 0.5, y: 0.2, size: 0.09, color: [255; 3], outline: true, boxed: false, caps: false, start, end: (start + 4.0).min(d) });
         self.select_text(self.edit.texts.len() - 1);
+    }
+
+    /// Üstte ve altta kalın beyaz yazı; video boyunca durur
+    fn add_meme(&mut self) {
+        let end = self.player.info.duration;
+        for (t, y) in [(tr!("Alt yazı", "Bottom text"), 1.0), (tr!("Üst yazı", "Top text"), 0.0)] {
+            self.edit.texts.push(TextItem { text: t.into(), font: 1, x: 0.5, y, size: 0.13, color: [255; 3], outline: true, boxed: false, caps: true, start: 0.0, end });
+        }
+        self.select_text(self.edit.texts.len() - 1);
+    }
+
+    /// Efekti beyaz çizginin olduğu yere koyar
+    fn add_sound(&mut self, what: What, cfg: &crate::config::Config) -> Res<()> {
+        if self.edit.sounds.len() >= MAX_SOUNDS {
+            return Err(trf!("bir klibe en çok {MAX_SOUNDS} tane eklenir", "a clip can have up to {MAX_SOUNDS}"));
+        }
+        let len = what.pcm()?.len() as f64 / 96000.0;
+        let segs = &self.edit.segments;
+        // Çizgi kesilen yerdeyse efekt sıradaki korunan parçanın başına gelir
+        let pos = self.player.pos();
+        let start = segs.iter().find(|s| pos < s.1 - 0.05).map_or(segs[0].0, |s| pos.max(s.0));
+        self.edit.sounds.push(Sound { what, volume: 1.0, start, end: start + len });
+        self.select_sound(self.edit.sounds.len() - 1);
+        // Oynarken efekt zaten videoyla birlikte duyulur
+        if !self.player.playing() {
+            self.listen(self.edit.sounds.len() - 1, cfg);
+        }
+        Ok(())
+    }
+
+    pub fn add_sound_file(&mut self, p: &Path, cfg: &crate::config::Config) -> Res<()> {
+        // Asıl dosya taşınsa ya da silinse de klipteki kalır
+        let b = std::fs::read(p).ctx(tr!("okunamadı", "could not read"))?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&b, &mut h);
+        let dir = config_dir().join("sesler");
+        std::fs::create_dir_all(&dir).ctx(tr!("klasör", "folder"))?;
+        let to = dir.join(format!("{:016x}.{}", std::hash::Hasher::finish(&h), p.extension().unwrap_or_default().to_string_lossy().to_lowercase()));
+        let fresh = !to.exists();
+        if fresh {
+            std::fs::write(&to, b).ctx(tr!("kopyalanamadı", "could not copy"))?;
+        }
+        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let what = What::File(to.to_string_lossy().into_owned(), name);
+        // Açılamayan dosyanın kopyası kalmasın
+        if let Err(e) = what.pcm() {
+            if fresh {
+                let _ = std::fs::remove_file(&to);
+            }
+            return Err(e);
+        }
+        self.add_sound(what, cfg)
+    }
+
+    /// Efekti tek başına çalar
+    fn listen(&mut self, i: usize, cfg: &crate::config::Config) {
+        self.trial.store(true, Ordering::Relaxed);
+        if self.silent {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.trial = stop.clone();
+        let s = &self.edit.sounds[i];
+        let (what, vol) = (s.what.clone(), s.volume * cfg.preview_volume * cfg.preview_volume);
+        std::thread::spawn(move || {
+            if let Err(e) = super::player::once(&what, vol, stop) {
+                crate::util::log(&format!("efekt çalınamadı: {e}"));
+            }
+        });
+    }
+
+    fn sound_panel(&mut self, ui: &mut Ui, app: &App) {
+        let Some(i) = self.sound else { return };
+        let s = &mut self.edit.sounds[i];
+        ui.label(dim(tr!("Aşağıdaki şeridi sürükleyerek yerini, sağ ucundan süresini ayarla.", "Drag the bar below to move it; drag its right end to shorten it.")));
+        ui.label(dim(tr!("Ses düzeyi", "Volume")));
+        let r = slider(ui, &mut s.volume, 0.0..=2.0, 1.0, 236.0, FX_COL);
+        r.on_hover_text(trf!("%{:.0} (çift tık: %100)", "{:.0}% (double-click: 100%)", s.volume * 100.0));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if button(ui, ic::VOLUME, tr!("Dinle", "Listen"), None, true).clicked() {
+                self.listen(i, &app.cfg);
+            }
+            if button(ui, ic::DELETE, tr!("Sil", "Delete"), None, true).clicked() {
+                self.edit.sounds.remove(i);
+                self.sound = None;
+            }
+        });
+    }
+
+    /// Metin, resim ve efektlerin şerit sıraları ve toplam sıra sayısı. Çakışmayan efektler aynı sırayı paylaşır.
+    fn rows(&self) -> (Vec<usize>, usize) {
+        let own = self.edit.texts.len() + self.edit.covers.len();
+        let mut v: Vec<usize> = (0..own).collect();
+        let mut taken: Vec<Vec<(f64, f64)>> = vec![];
+        // Kısa efektin adı da sığsın diye şeritte en az bu kadar yer tutar
+        let least = self.view.1 * 0.09;
+        for s in &self.edit.sounds {
+            let (a, b) = (s.start, s.end.max(s.start + least));
+            let k = taken.iter().position(|r| r.iter().all(|o| b <= o.0 || a >= o.1)).unwrap_or(taken.len());
+            if k == taken.len() {
+                taken.push(vec![]);
+            }
+            taken[k].push((a, b));
+            v.push(own + k);
+        }
+        (v, own + taken.len())
     }
 
     fn text_panel(&mut self, ui: &mut Ui) {
@@ -738,17 +947,17 @@ impl Editor {
                 ui.selectable_value(&mut t.font, n, *f);
             }
         });
-        ui.label(dim("Boyut"));
+        ui.label(dim(tr!("Boyut", "Size")));
         slider(ui, &mut t.size, 0.03..=0.3, 0.09, 236.0, ACCENT);
-        ui.label(dim("Renk"));
+        ui.label(dim(tr!("Renk", "Color")));
         swatches(ui, &mut t.color);
-        for (n, v) in [("Kenarlık", &mut t.outline), ("Arka plan", &mut t.boxed)] {
+        for (n, v) in [(tr!("Kenarlık", "Outline"), &mut t.outline), (tr!("Arka plan", "Background"), &mut t.boxed), (tr!("Büyük harf", "All caps"), &mut t.caps)] {
             ui.horizontal(|ui| {
                 ui.label(n);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| toggle(ui, v));
             });
         }
-        if button(ui, ic::DELETE, "Metni sil", None, true).clicked() {
+        if button(ui, ic::DELETE, tr!("Metni sil", "Delete text"), None, true).clicked() {
             self.edit.texts.remove(i);
             self.text = None;
         }
@@ -758,10 +967,10 @@ impl Editor {
     fn save_trim(&self, app: &mut App) {
         let i = &self.player.info;
         let mbit = (self.clip.size as f64 * 8.0 / i.duration.max(0.1) * 1.1).clamp(6e6, 100e6);
-        let out = unique_path(self.path.parent().unwrap_or(Path::new(".")), &format!("{} (kırpılmış)", self.name), "mp4");
+        let out = unique_path(self.path.parent().unwrap_or(Path::new(".")), &trf!("{} (kırpılmış)", "{} (trimmed)", self.name), "mp4");
         let (src, e) = (self.path.clone(), self.edit.clone());
         let o = Opts { height: 0, fps: 0, bitrate: mbit as u32, codec: Codec::H264, limit: None, stems: true };
-        app.run_job("Kırpma kaydediliyor", move |pr| export(&src, &out, &e, &o, pr).map(|_| format!("Kaydedildi: {}", out.file_name().unwrap_or_default().to_string_lossy())));
+        app.run_job(tr!("Kırpma kaydediliyor", "Saving trim"), move |pr| export(&src, &out, &e, &o, pr).map(|_| trf!("Kaydedildi: {}", "Saved: {}", out.file_name().unwrap_or_default().to_string_lossy())));
     }
 
     fn snapshot(&self, app: &mut App) {
@@ -769,79 +978,148 @@ impl Editor {
         let size = (self.player.info.width, self.player.info.height);
         let dur = self.player.info.duration;
         let covers: Vec<_> = self.edit.covers.iter().filter(|c| (c.span(dur).0..c.span(dur).1).contains(&t)).cloned().collect();
-        let out = unique_path(self.path.parent().unwrap_or(Path::new(".")), &format!("{} kare", self.name), "png");
-        app.run_job("Kare kaydediliyor", move |_| {
+        let out = unique_path(self.path.parent().unwrap_or(Path::new(".")), &trf!("{} kare", "{} frame", self.name), "png");
+        app.run_job(tr!("Kare kaydediliyor", "Saving frame"), move |_| {
             let mut i = Grabber::new(&gpu, &src, size)?.grab_exact(t, half)?;
             // Gizlenen yer resimde de gizli kalır
             for c in &covers {
                 c.stamp(&mut i)?;
             }
             save_image(&out, &i)?;
-            Ok(format!("Kare kaydedildi: {}", out.file_name().unwrap_or_default().to_string_lossy()))
+            Ok(trf!("Kare kaydedildi: {}", "Frame saved: {}", out.file_name().unwrap_or_default().to_string_lossy()))
         });
     }
 
     fn transport(&mut self, ui: &mut Ui, app: &mut App) {
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+        let vol = if all.width() > 1240.0 { 100.0 } else { 56.0 };
+        // Ortadaki düğmelere yer kalacak kadar aracın adı yazılır; önce anlaşılması zor olanlar
+        let gaps = if self.seeking { tr!("Aranıyor…", "Looking…") } else { tr!("Boşlukları at", "Cut gaps") };
+        let mut names = [gaps, tr!("Efekt", "Effect"), tr!("Metin", "Text"), tr!("Resim", "Picture"), tr!("Böl", "Split")];
+        let mut room = all.width() / 2.0 - vol - 142.0 - 312.0;
+        for n in &mut names {
+            room -= ui.painter().layout_no_wrap((*n).into(), FontId::new(14.0, semi()), TEXT).size().x + 18.0;
+            if room < 0.0 {
+                *n = "";
+            }
+        }
         // Sol: düzenleme araçları
         enter(ui, all, Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            // Dar pencerede ortadaki düğmelere yer kalsın
-            let name = |t: &'static str| if all.width() >= 1240.0 { t } else { "" };
-            if button(ui, ic::CUT, name("Böl"), None, true).on_hover_text("Beyaz çizginin olduğu yerden böl (S)").clicked() {
+            if button(ui, ic::CUT, names[4], None, true).on_hover_text(tr!("Beyaz çizginin olduğu yerden böl (S)", "Split at the white line (S)")).clicked() {
                 self.split();
             }
-            if button(ui, ic::TYPE, name("Metin"), None, self.edit.texts.len() < 6).on_hover_text("Klibe yazı ekle").clicked() {
-                self.add_text();
+            let room = self.edit.texts.len() < 6;
+            let b = button(ui, ic::TYPE, names[2], None, room).on_hover_text(tr!("Klibe yazı ekle", "Add text to the clip"));
+            if room {
+                menu(Popup::menu(&b), 230.0, |ui| {
+                    if menu_item(ui, ic::TYPE, tr!("Düz metin", "Plain text"), None, true) {
+                        self.add_text();
+                    }
+                    if menu_item(ui, ic::SMILE, tr!("Meme yazısı (üstte ve altta)", "Meme text (top and bottom)"), None, self.edit.texts.len() < 5) {
+                        self.add_meme();
+                    }
+                });
             }
-            let b = button(ui, ic::PICTURE, name("Resim"), None, self.edit.covers.len() < MAX_COVERS).on_hover_text("Videonun bir yerini resimle ya da düz renkle kapat");
+            let room = self.edit.sounds.len() < MAX_SOUNDS;
+            let b = button(ui, ic::FX, names[1], None, room).on_hover_text(tr!("Beyaz çizginin olduğu yere ses efekti ekle", "Add a sound effect at the white line"));
+            if room {
+                menu(Popup::menu(&b), 486.0, |ui| {
+                    let mut put = None;
+                    Grid::new("efektler").num_columns(3).spacing(vec2(4.0, 0.0)).show(ui, |ui| {
+                        for (i, &f) in Fx::ALL.iter().enumerate() {
+                            ui.allocate_ui(vec2(158.0, 34.0), |ui| {
+                                ui.set_width(158.0);
+                                if menu_item(ui, ic::FX, f.label(), None, true) {
+                                    put = Some(f);
+                                }
+                            });
+                            if i % 3 == 2 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    menu_line(ui);
+                    if menu_item(ui, ic::FOLDER, &trf!("Kendi sesini ekle… (en çok {:.0} sn)", "Add your own sound… (up to {:.0} sec)", LONGEST), None, true) {
+                        app.pick(Pick::Sound);
+                    }
+                    if let Some(f) = put {
+                        if let Err(e) = self.add_sound(What::Built(f), &app.cfg) {
+                            app.note(trf!("Ses eklenemedi: {e}", "Could not add sound: {e}"), true);
+                        }
+                    }
+                });
+            }
+            let b = button(ui, ic::PICTURE, names[3], None, self.edit.covers.len() < MAX_COVERS).on_hover_text(tr!("Videonun bir yerini resimle ya da düz renkle kapat", "Cover part of the video with a picture or a solid color"));
             if self.edit.covers.len() < MAX_COVERS {
                 menu(Popup::menu(&b), 190.0, |ui| {
-                    if menu_item(ui, ic::PICTURE, "Resim seç…", None, true) {
+                    if menu_item(ui, ic::PICTURE, tr!("Resim seç…", "Choose picture…"), None, true) {
                         app.pick(Pick::Image);
                     }
-                    if menu_item(ui, ic::COLOR, "Düz renk kutu", None, true) {
+                    if menu_item(ui, ic::COLOR, tr!("Düz renk kutu", "Solid color box"), None, true) {
                         self.add_cover(None, 0.25, 0.2);
                     }
                 });
             }
-            if icon_button(ui, ic::DELETE, "Seçileni sil (Delete)", self.edit.segments.len() > 1 || self.text.is_some() || self.cover.is_some()).clicked() {
+            let why = |ui: &mut Ui, t: &str| {
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.add_space(40.0);
+                    ui.label(dim(t));
+                });
+            };
+            let on = !self.seeking && !self.edit.audio.is_empty();
+            let b = button(ui, ic::GAPS, names[0], None, on).on_hover_text(tr!("Klibin boş geçen yerlerini keser", "Cuts the parts where nothing happens"));
+            if on {
+                menu(Popup::menu(&b), 300.0, |ui| {
+                    if menu_item(ui, ic::VOLUME, tr!("Olaysız yerleri at", "Cut uneventful parts"), None, true) {
+                        self.find_gaps(ui.ctx(), Keep::Sound);
+                    }
+                    why(ui, tr!("Konuşmalar ve oyundaki belirgin sesler kalır.", "Talking and distinct game sounds stay."));
+                    menu_line(ui);
+                    if menu_item(ui, ic::MIC, tr!("Yalnızca konuşmaları bırak", "Keep only the talking"), None, true) {
+                        self.find_gaps(ui.ctx(), Keep::Talk);
+                    }
+                    why(ui, tr!("Kimsenin konuşmadığı her yer kesilir.", "Every part where no one talks is cut."));
+                });
+            }
+            if icon_button(ui, ic::DELETE, tr!("Seçileni sil (Delete)", "Delete selected (Delete)"), self.edit.segments.len() > 1 || self.text.is_some() || self.cover.is_some() || self.sound.is_some()).clicked() {
                 self.remove_selected();
             }
-            if icon_button(ui, ic::UNDO, "Geri al (Ctrl+Z)", self.at > 0).clicked() {
+            if icon_button(ui, ic::UNDO, tr!("Geri al (Ctrl+Z)", "Undo (Ctrl+Z)"), self.at > 0).clicked() {
                 self.restore(self.at - 1);
             }
-            if icon_button(ui, ic::REDO, "Yinele (Ctrl+Y)", self.at + 1 < self.history.len()).clicked() {
+            if icon_button(ui, ic::REDO, tr!("Yinele (Ctrl+Y)", "Redo (Ctrl+Y)"), self.at + 1 < self.history.len()).clicked() {
                 self.restore(self.at + 1);
             }
         });
         // Orta: oynatma
         let step = 42.0;
         let mut b = |n: f32, g: Glyph, tip: &str| round_button(ui, pos2(all.center().x + n * step, all.center().y), if n == 0.0 { 22.0 } else { 17.0 }, g, tip).clicked();
-        if b(-2.0, Glyph::Skip(false, true), "Başa git (Home)") {
+        if b(-2.0, Glyph::Skip(false, true), tr!("Başa git (Home)", "Go to start (Home)")) {
             self.player.seek(self.edit.segments[0].0);
         }
-        if b(-1.0, Glyph::Skip(false, false), "Önceki kare (←)") {
+        if b(-1.0, Glyph::Skip(false, false), tr!("Önceki kare (←)", "Previous frame (←)")) {
             self.step(-1.0);
         }
-        if b(0.0, Glyph::Play(self.player.playing()), "Oynat / duraklat (Boşluk)") {
+        if b(0.0, Glyph::Play(self.player.playing()), tr!("Oynat / duraklat (Boşluk)", "Play / pause (Space)")) {
             self.toggle_play();
         }
-        if b(1.0, Glyph::Skip(true, false), "Sonraki kare (→)") {
+        if b(1.0, Glyph::Skip(true, false), tr!("Sonraki kare (→)", "Next frame (→)")) {
             self.step(1.0);
         }
-        if b(2.0, Glyph::Skip(true, true), "Sona git (End)") {
+        if b(2.0, Glyph::Skip(true, true), tr!("Sona git (End)", "Go to end (End)")) {
             self.to_end();
         }
-        if b(3.0, Glyph::Icon(ic::FULL), "Tam ekran (F)") {
+        if b(3.0, Glyph::Icon(ic::FULL), tr!("Tam ekran (F)", "Full screen (F)")) {
             app.fullscreen = true;
         }
         // İzleme sesi: simge kapatır, kaydırıcı kısar. Klibin dosyasını değiştirmez.
-        let w = if all.width() > 1080.0 { 100.0 } else { 56.0 };
+        let w = vol;
         let right = all.center().x - 2.0 * step - 22.0;
         let v = &mut app.cfg.preview_volume;
         let quiet = self.silent || *v <= 0.0;
-        if round_button(ui, pos2(right - w - 16.0, all.center().y), 17.0, Glyph::Icon(if quiet { ic::MUTE } else { ic::VOLUME }), "Sesi kapat / aç (M)").clicked() {
+        if round_button(ui, pos2(right - w - 16.0, all.center().y), 17.0, Glyph::Icon(if quiet { ic::MUTE } else { ic::VOLUME }), tr!("Sesi kapat / aç (M)", "Mute / unmute (M)")).clicked() {
             self.mute(v);
         }
         enter(ui, Rect::from_center_size(pos2(right - w / 2.0, all.center().y), vec2(w, 24.0)), Layout::left_to_right(Align::Center), |ui| {
@@ -851,53 +1129,54 @@ impl Editor {
                 *v = x;
                 self.silent = false;
             }
-            r.on_hover_text(format!("İzleme sesi %{:.0} (↑ ↓)", x * 100.0));
+            r.on_hover_text(trf!("İzleme sesi %{:.0} (↑ ↓)", "Playback volume {:.0}% (↑ ↓)", x * 100.0));
         });
         // Sağ: kaydet ve paylaş
         enter(ui, all, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let more = icon_button(ui, ic::MORE, "Diğer", true);
+            let more = icon_button(ui, ic::MORE, tr!("Diğer", "More"), true);
             menu(Popup::menu(&more), 256.0, |ui| {
-                if menu_item(ui, ic::PICTURE, "Bu kareyi resim olarak kaydet", None, app.job.is_none()) {
+                if menu_item(ui, ic::PICTURE, tr!("Bu kareyi resim olarak kaydet", "Save this frame as a picture"), None, app.job.is_none()) {
                     self.snapshot(app);
                 }
-                if menu_item(ui, ic::EXPORT, "Dışa aktar…", None, true) {
+                if menu_item(ui, ic::EXPORT, tr!("Dışa aktar…", "Export…"), None, true) {
                     self.export_dialog(app);
                 }
-                if menu_item(ui, ic::EDIT, "Yeniden adlandır", None, true) {
+                if menu_item(ui, ic::EDIT, tr!("Yeniden adlandır", "Rename"), None, true) {
                     app.dialog = Some(Dialog::Rename { path: self.path.clone(), name: self.name.clone() });
                 }
-                if menu_item(ui, ic::FOLDER, "Klasörde göster", None, true) {
+                if menu_item(ui, ic::FOLDER, tr!("Klasörde göster", "Show in folder"), None, true) {
                     reveal_in_explorer(&self.path);
                 }
-                if menu_item(ui, ic::UNDO, "Düzenlemeleri sıfırla", None, self.edit != self.original) {
+                if menu_item(ui, ic::UNDO, tr!("Düzenlemeleri sıfırla", "Reset edits"), None, self.edit != self.original) {
                     self.edit = self.original.clone();
                     self.seg = 0;
-                    (self.text, self.cover) = (None, None);
+                    self.deselect();
                 }
                 menu_line(ui);
-                if menu_item(ui, ic::DELETE, "Klibi sil", Some(RED), true) {
-                    app.dialog = Some(Dialog::Delete(self.path.clone()));
+                if menu_item(ui, ic::DELETE, tr!("Klibi sil", "Delete clip"), Some(RED), true) {
+                    app.dialog = Some(Dialog::Delete(vec![self.path.clone()]));
                 }
             });
             let free = app.job.is_none();
-            if button(ui, ic::SHARE, "Klibi paylaş", Some(ACCENT), free).clicked() {
+            if button(ui, ic::SHARE, tr!("Klibi paylaş", "Share clip"), Some(ACCENT), free).clicked() {
                 app.open_share(&self.path, self.edited(), self.edit.duration());
             }
-            if button(ui, ic::SAVE, if all.width() > 1080.0 { "Kırpmayı kaydet" } else { "Kaydet" }, None, free && self.edit != self.original).on_hover_text("Düzenlenmiş hâlini yeni bir klip olarak kaydeder").clicked() {
+            if button(ui, ic::SAVE, if all.width() > 1080.0 { tr!("Kırpmayı kaydet", "Save trim") } else { tr!("Kaydet", "Save") }, None, free && self.edit != self.original).on_hover_text(tr!("Düzenlenmiş hâlini yeni bir klip olarak kaydeder", "Saves the edited version as a new clip")).clicked() {
                 self.save_trim(app);
             }
         });
     }
 
     fn export_dialog(&self, app: &mut App) {
-        app.dialog = Some(Dialog::Export(Export { path: self.path.clone(), edit: self.edit.clone(), name: format!("{} (düzenleme)", self.name), height: 0, fps: 0, mbps: 20.0, hevc: false, stems: true }));
+        app.dialog = Some(Dialog::Export(Export { path: self.path.clone(), edit: self.edit.clone(), name: trf!("{} (düzenleme)", "{} (edit)", self.name), height: 0, fps: 0, mbps: 20.0, hevc: false, stems: true }));
     }
 
     fn lanes(&mut self, ui: &mut Ui) {
         let dur = self.player.info.duration.max(0.01);
         let (tracks, texts) = (self.edit.audio.len(), self.edit.texts.len());
-        let items = texts + self.edit.covers.len();
+        let own = texts + self.edit.covers.len();
+        let (rows, items) = self.rows();
         let full = ui.available_width() - 6.0;
         let (all, _) = ui.allocate_exact_size(vec2(full, RULER + CLIP_H + GAP + (tracks + items) as f32 * (LANE_H + GAP)), Sense::hover());
         let tl = Rect::from_min_max(pos2(all.left() + LABEL_W, all.top()), all.max);
@@ -960,7 +1239,7 @@ impl Editor {
         }
         for (i, s) in self.edit.segments.iter().enumerate() {
             let r = Rect::from_x_y_ranges(x(s.0)..=x(s.1), video.y_range());
-            let on = hot(ui.ctx(), ui.id().with(("bolum", i)), i == self.seg && self.text.is_none() && self.cover.is_none(), 0.18);
+            let on = hot(ui.ctx(), ui.id().with(("bolum", i)), i == self.seg && self.text.is_none() && self.cover.is_none() && self.sound.is_none(), 0.18);
             let c = LANE.lerp_to_gamma(TRIM, 0.65 + 0.35 * on);
             // Birden çok bölüm varken seçili olan parlak durur
             p.rect_filled(r, 6, CARD_HI.lerp_to_gamma(TRIM, 0.05 + 0.1 * on));
@@ -1030,21 +1309,30 @@ impl Editor {
             }
         }
 
-        // Metin, resim ve kutu kanalları
-        let spans: Vec<(f64, f64)> = self.edit.texts.iter().map(|t| (t.start, t.end)).chain(self.edit.covers.iter().map(|c| (c.start, c.end))).collect();
+        // Metin, resim, kutu ve efekt kanalları
+        let spans: Vec<(f64, f64)> = self.edit.texts.iter().map(|t| (t.start, t.end)).chain(self.edit.covers.iter().map(|c| (c.start, c.end))).chain(self.edit.sounds.iter().map(|s| (s.start, s.end))).collect();
+        for k in 0..items {
+            p.rect_filled(lane(tracks + k), LANE_R, LANE);
+        }
         for (i, &(a, b)) in spans.iter().enumerate() {
-            let l = lane(tracks + i);
-            p.rect_filled(l, LANE_R, LANE);
+            let l = lane(tracks + rows[i]);
             let r = Rect::from_x_y_ranges(x(a)..=x(b), l.y_range());
             let (name, col, sel) = match i.checked_sub(texts) {
                 None => (self.edit.texts[i].text.replace('\n', " "), TEXT_COL, self.text == Some(i)),
+                Some(_) if i >= own => {
+                    let s = &self.edit.sounds[i - own];
+                    // Kesilen yerde kalan efekt duyulmaz; soluk durur
+                    let heard = s.volume > 0.0 && self.edit.segments.iter().any(|g| a >= g.0 && a <= g.1);
+                    (s.what.label().to_string(), FX_COL.gamma_multiply(if heard { 1.0 } else { 0.35 }), self.sound == Some(i - own))
+                }
                 Some(c) => (cover_name(&self.edit.covers[c]).into(), COVER_COL, self.cover == Some(c)),
             };
             let on = hot(ui.ctx(), ui.id().with(("yazi-sec", i)), sel, 0.18);
             p.rect_filled(r, LANE_R, LANE.lerp_to_gamma(col, 0.35 + 0.2 * on));
-            let q = p.with_clip_rect(r.intersect(p.clip_rect()));
+            // Kısa efektin adı şeridinden sağa taşar
+            let q = if i < own { p.with_clip_rect(r.intersect(p.clip_rect())) } else { p.clone() };
             let mut at = r.left_center() + vec2(14.0, 0.0);
-            if let Some(c) = i.checked_sub(texts).map(|c| &self.edit.covers[c]).filter(|c| c.image.is_none()) {
+            if let Some(c) = i.checked_sub(texts).and_then(|c| self.edit.covers.get(c)).filter(|c| c.image.is_none()) {
                 q.rect(Rect::from_center_size(at + vec2(7.0, 0.0), Vec2::splat(14.0)), 4, Color32::from_rgb(c.color[0], c.color[1], c.color[2]), Stroke::new(1.0_f32, TEXT.gamma_multiply(0.5)), StrokeKind::Outside);
                 at.x += 22.0;
             }
@@ -1068,8 +1356,13 @@ impl Editor {
                 return best.1;
             }
             for (i, &(a, b)) in spans.iter().enumerate() {
-                if lane(tracks + i).contains(m) && m.x >= x(a) - 4.0 && m.x <= x(b) + 4.0 {
-                    return if m.x < x(a) + 9.0 {
+                // Efektin başı kısaltılmaz; kısa olanın tamamı tutulabilir
+                let fx = i >= own;
+                let right = if fx { x(b).max(x(a) + 24.0) } else { x(b) };
+                if lane(tracks + rows[i]).contains(m) && m.x >= x(a) - 4.0 && m.x <= right + 4.0 {
+                    return if fx && (x(b) - x(a) < 30.0 || m.x < x(a) + 9.0) {
+                        Drag::ItemMove(i, time(m.x) - a)
+                    } else if m.x < x(a) + 9.0 {
                         Drag::ItemStart(i)
                     } else if m.x > x(b) - 9.0 {
                         Drag::ItemEnd(i)
@@ -1092,10 +1385,13 @@ impl Editor {
                 let d = hit(m);
                 self.drag = Some(d);
                 match d {
-                    Drag::SegStart(i) | Drag::SegEnd(i) => (self.seg, self.text, self.cover) = (i, None, None),
+                    Drag::SegStart(i) | Drag::SegEnd(i) => {
+                        self.deselect();
+                        self.seg = i;
+                    }
                     Drag::ItemStart(i) | Drag::ItemEnd(i) | Drag::ItemMove(i, _) => self.select_item(i),
                     Drag::Scrub => {
-                        (self.text, self.cover) = (None, None);
+                        self.deselect();
                         let t = time(m.x);
                         if let Some(i) = self.edit.segments.iter().position(|s| t >= s.0 && t <= s.1) {
                             self.seg = i;
@@ -1126,14 +1422,16 @@ impl Editor {
                     *a
                 }
                 Drag::ItemEnd(i) => {
+                    // Efekt kendi uzunluğunu aşamaz; klibin sonundan taşabilir
+                    let most = i.checked_sub(own).and_then(|k| self.edit.sounds.get(k)).map(|s| s.start + s.what.pcm().map_or(0.1, |v| v.len() as f64 / 96000.0));
                     let (a, b) = self.edit.span(i);
-                    *b = t.max(*a + 0.1).min(dur);
-                    *b - 0.02
+                    *b = t.max(*a + 0.1).min(most.unwrap_or(dur));
+                    (*b - 0.02).min(dur)
                 }
                 Drag::ItemMove(i, off) => {
                     let (a, b) = self.edit.span(i);
                     let l = *b - *a;
-                    *a = (t - off).clamp(0.0, (dur - l).max(0.0));
+                    *a = (t - off).clamp(0.0, if i >= own { dur - 0.05 } else { (dur - l).max(0.0) });
                     *b = *a + l;
                     self.player.pos()
                 }
@@ -1170,28 +1468,51 @@ impl Editor {
             pt.text(r.min + vec2(16.0, y), Align2::CENTER_CENTER, i, FontId::new(13.5, icons()), c);
             pt.with_clip_rect(r.shrink(4.0)).text(r.min + vec2(29.0, y), Align2::LEFT_CENTER, t, FontId::new(13.0, semi()), TEXT);
         };
-        title(side(video), ic::CLIPS, "Klip", TRIM);
+        title(side(video), ic::CLIPS, tr!("Klip", "Clip"), TRIM);
         for (i, a) in self.edit.audio.iter_mut().enumerate() {
             let (r, c) = (side(lane(i)), track_color(&a.name, i));
-            title(r, track_icon(&a.name), &a.name, c);
+            title(r, track_icon(&a.name), crate::lang::track(&a.name), c);
+            // Sesi değiştir: ince, kalın, robot
+            ui.push_id(("degistir", i), |ui| {
+                let on = a.voice != Voice::Normal;
+                let chip = Rect::from_min_max(pos2(r.right() - 76.0, r.top() + 4.0), pos2(r.right() - 6.0, r.top() + 23.0));
+                let resp = ui.interact(chip, ui.id().with("ses"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, a.voice.label()));
+                let (h, t) = (hot(ui.ctx(), resp.id, resp.hovered(), 0.14), hot(ui.ctx(), resp.id.with("on"), on, 0.18));
+                ui.painter().rect_filled(chip, 7, CARD_HI.gamma_multiply(0.55 + 0.45 * h).lerp_to_gamma(c, 0.35 * t));
+                ui.painter().text(chip.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, a.voice.label(), FontId::new(11.5, semi()), DIM.lerp_to_gamma(TEXT, h.max(t)));
+                chevron(ui.painter(), chip.right_center() - vec2(10.0, 0.0), 0.0, DIM.lerp_to_gamma(TEXT, h));
+                let resp = resp.on_hover_text(tr!("Bu sesi değiştir: ince, kalın ya da robot", "Change this voice: high, deep or robot"));
+                menu(Popup::menu(&resp), 150.0, |ui| {
+                    for v in Voice::ALL {
+                        if menu_item(ui, if v == a.voice { ic::CHECK } else { "" }, v.label(), None, true) {
+                            a.voice = v;
+                        }
+                    }
+                });
+            });
             let row = Rect::from_min_max(pos2(r.left() + 5.0, r.top() + 22.0), r.max - vec2(4.0, 2.0));
             enter(ui, row, Layout::left_to_right(Align::Center), |ui| {
                 ui.push_id(("ses", i), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let (b, m) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
                     ui.painter().text(b.center(), Align2::CENTER_CENTER, if a.muted { ic::MUTE } else { ic::VOLUME0 }, FontId::new(12.0, icons()), if a.muted { RED } else { TEXT });
-                    if m.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Sesi kapat / aç").clicked() {
+                    if m.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr!("Sesi kapat / aç", "Mute / unmute")).clicked() {
                         a.muted = !a.muted;
                     }
                     let w = ui.available_width() - 22.0;
-                    slider(ui, &mut a.volume, 0.0..=2.0, 1.0, w, if a.muted { DIM } else { c }).on_hover_text(format!("%{:.0} (çift tık: %100)", a.volume * 100.0));
+                    slider(ui, &mut a.volume, 0.0..=2.0, 1.0, w, if a.muted { DIM } else { c }).on_hover_text(trf!("%{:.0} (çift tık: %100)", "{:.0}% (double-click: 100%)", a.volume * 100.0));
                     let (b, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                     ui.painter().text(b.center(), Align2::CENTER_CENTER, ic::VOLUME, FontId::new(12.0, icons()), TEXT);
                 });
             });
         }
         for i in 0..items {
-            let (g, n, c) = i.checked_sub(texts).map_or((ic::TYPE, "Metin", TEXT_COL), |c| (ic::PICTURE, cover_name(&self.edit.covers[c]), COVER_COL));
+            let (g, n, c) = match i.checked_sub(texts) {
+                None => (ic::TYPE, tr!("Metin", "Text"), TEXT_COL),
+                Some(_) if i >= own => (ic::FX, tr!("Efekt", "Effect"), FX_COL),
+                Some(c) => (ic::PICTURE, cover_name(&self.edit.covers[c]), COVER_COL),
+            };
             title(side(lane(tracks + i)), g, n, c);
         }
     }

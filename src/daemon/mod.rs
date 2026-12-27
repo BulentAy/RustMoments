@@ -4,7 +4,8 @@ pub mod detect;
 pub mod toast;
 
 use crate::config::{CaptureMode, Config, Hotkey};
-use crate::engine::recorder::{is_auto, Engine, Target};
+use crate::engine::recorder::{is_auto, is_long, Engine, Target};
+use crate::monitors;
 use crate::ipc::{Cmd, Shared, State, Status, CMD, daemon_class, summary_class, ui_class};
 use crate::session::{unix_now, Session};
 use crate::util::{log, now_100ns, spawn_self, wide, Res};
@@ -30,6 +31,7 @@ const HK_CLIP: i32 = 1;
 const HK_REC: i32 = 2;
 const HK_MODE: i32 = 3;
 const TICK: usize = 1;
+const TICK_MS: u32 = 2000;
 
 struct App {
     hwnd: HWND,
@@ -47,6 +49,8 @@ struct App {
     /// Oyun olduğu anlaşılan son ön pencere
     game_fg: isize,
     retry_at: Instant,
+    /// Durdurma, kaydın ilk karesi gelince yapılacak
+    stopping: Option<Instant>,
     paused: bool,
     /// Kullanıcı yeni sürüme geçmek istedi
     restart: bool,
@@ -93,11 +97,11 @@ impl App {
         self.hotkey_error.clear();
         self.widen(false);
         unsafe {
-            for (id, k, what) in [(HK_CLIP, self.cfg.hotkey_clip, "Klip"), (HK_REC, self.cfg.hotkey_record, "Kayıt"), (HK_MODE, self.cfg.hotkey_mode, "Ekran / oyun geçişi")] {
+            for (id, k, what) in [(HK_CLIP, self.cfg.hotkey_clip, tr!("Klip", "Clip")), (HK_REC, self.cfg.hotkey_record, tr!("Kayıt", "Recording")), (HK_MODE, self.cfg.hotkey_mode, tr!("Ekran / oyun geçişi", "Screen / game switch"))] {
                 let _ = UnregisterHotKey(Some(self.hwnd), id);
                 let Hotkey { mods, vk } = k;
                 if vk != 0 && RegisterHotKey(Some(self.hwnd), id, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_err() {
-                    self.hotkey_error = format!("{what} kısayolu ({}) başka bir uygulama tarafından kullanılıyor", k.label());
+                    self.hotkey_error = trf!("{what} kısayolu ({}) başka bir uygulama tarafından kullanılıyor", "The {what} shortcut ({}) is used by another app", k.label());
                     log(&self.hotkey_error);
                 }
             }
@@ -123,9 +127,8 @@ impl App {
         }
     }
 
-    fn desktop_target() -> Target {
-        let m = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-        Target { hwnd: 0, monitor: m.0 as isize, pid: 0, name: "Masaüstü".into() }
+    fn desktop_target(&self) -> Target {
+        Target { hwnd: 0, monitor: monitors::chosen(&self.cfg.monitor), pid: 0, name: tr!("Masaüstü", "Desktop").into() }
     }
 
     fn start(&mut self, t: Target) {
@@ -242,7 +245,11 @@ impl App {
             let err = e.stats.error.lock().unwrap().clone();
             let resize = e.stats.restart.load(Acquire) && e.recording_secs().is_none();
             if let Some(fe) = e.take_file_error() {
-                self.toast_err("Kayıt hatası", &fe);
+                self.toast_err(tr!("Kayıt hatası", "Recording error"), &fe);
+                self.stop_record();
+            }
+            // Görüntü gelmeden durdurulan kayıt ilk kareyi bekliyordu
+            if self.stopping.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) || self.stopping.is_some() && !self.engine.as_ref().is_some_and(|e| e.waiting()) {
                 self.stop_record();
             }
             if gone || ended || resize {
@@ -260,7 +267,14 @@ impl App {
             }
         }
         if !self.cfg.enabled || self.paused || self.engine.as_ref().is_some_and(|e| misplaced(self.cfg.mode, e.target.hwnd, e.recording_secs().is_some())) {
+            // Süren kayıt kapanmadan önce bitirilip bildirilsin
+            self.stop_record();
             self.engine = None;
+        }
+        // Başka monitör seçildi ya da seçili olan yeniden takıldı; süren elle kayıt bölünmez
+        if self.engine.as_ref().is_some_and(|e| e.target.hwnd == 0 && e.recording_secs().is_none() && !monitors::same(e.target.monitor, monitors::chosen(&self.cfg.monitor))) {
+            self.engine = None;
+            self.retry_at = Instant::now();
         }
         let fg = front();
         let here = fg.0 as isize;
@@ -275,7 +289,7 @@ impl App {
         if !on {
         } else if self.cfg.mode == CaptureMode::Desktop {
             if self.engine.is_none() {
-                self.start(Self::desktop_target());
+                self.start(self.desktop_target());
             }
         } else {
             if !same && seek {
@@ -344,7 +358,7 @@ impl App {
 
     fn save_clip(&mut self) {
         let Some(e) = &self.engine else {
-            self.toast.show("Kaydedilecek oyun yok", "Bir oyun açıldığında kayıt otomatik başlar", true);
+            self.toast.show(tr!("Kaydedilecek oyun yok", "No game to record"), tr!("Bir oyun açıldığında kayıt otomatik başlar", "Recording starts when you open a game"), true);
             return;
         };
         if self.cfg.sound {
@@ -356,31 +370,44 @@ impl App {
     }
 
     fn stop_record(&mut self) {
+        if self.stopping.take().is_some() {
+            unsafe { SetTimer(Some(self.hwnd), TICK, TICK_MS, None) };
+        }
         if let Some(r) = self.engine.as_mut().and_then(|e| e.stop_record()) {
             post_saved(self.hwnd.0 as isize, r);
         }
     }
 
     fn toggle_record(&mut self) {
-        if e_recording(&self.engine) {
-            self.stop_record();
+        if self.stopping.is_some() {
+            return;
+        }
+        if let Some(e) = self.engine.as_ref().filter(|e| e.recording_secs().is_some()) {
+            if e.waiting() {
+                // İlk kare birazdan gelir; durum o ana dek sık yoklanır
+                self.stopping = Some(Instant::now());
+                unsafe { SetTimer(Some(self.hwnd), TICK, 100, None) };
+            } else {
+                self.stop_record();
+            }
         } else {
             if self.engine.is_none() && !self.paused && self.cfg.enabled {
                 // Oyun algılanmasa da elle kayıt mümkün olsun
-                self.start(Self::desktop_target());
+                self.retry_at = Instant::now();
+                self.start(self.desktop_target());
             }
             let clip_key = self.cfg.hotkey_record.label();
             match self.engine.as_mut().map(|e| (e.start_record(), e.target.name.clone())) {
                 Some((Ok(()), name)) => {
                     if self.cfg.overlay {
-                        self.toast.show("Kayıt başladı", &format!("{name} · durdurmak için {clip_key}"), false);
+                        self.toast.show(tr!("Kayıt başladı", "Recording started"), &trf!("{name} · durdurmak için {clip_key}", "{name} · {clip_key} to stop"), false);
                     }
                     if self.cfg.sound {
                         chime();
                     }
                 }
-                Some((Err(e), _)) => self.toast_err("Kayıt başlatılamadı", &e),
-                None => self.toast_err("Kayıt başlatılamadı", "Yakalama kapalı"),
+                Some((Err(e), _)) => self.toast_err(tr!("Kayıt başlatılamadı", "Could not start recording"), &e),
+                None => self.toast_err(tr!("Kayıt başlatılamadı", "Could not start recording"), if self.error.is_empty() { tr!("Yakalama kapalı", "Capture is off") } else { &self.error }),
             }
         }
         self.publish();
@@ -392,7 +419,7 @@ impl App {
         let whole = c.mode == CaptureMode::Game;
         c.mode = if whole { CaptureMode::Desktop } else { CaptureMode::Game };
         if let Err(e) = c.save() {
-            self.toast_err("Ayar değiştirilemedi", &e);
+            self.toast_err(tr!("Ayar değiştirilemedi", "Could not change the setting"), &e);
             return;
         }
         self.status.modes = (self.status.modes + 1) & 0xFF_FFFF;
@@ -402,16 +429,16 @@ impl App {
         self.reload();
         if !self.error.is_empty() {
             let e = self.error.clone();
-            self.toast_err("Kayıt başlatılamadı", &e);
+            self.toast_err(tr!("Kayıt başlatılamadı", "Could not start recording"), &e);
             return;
         }
         let off = !self.cfg.enabled || self.paused;
-        let later = if off { "Yakalama kapalı, açılınca geçerli olur" } else { "Süren kayıt bitince geçerli olur" };
+        let later = if off { tr!("Yakalama kapalı, açılınca geçerli olur", "Capture is off; applies when it is turned on") } else { tr!("Süren kayıt bitince geçerli olur", "Applies after the current recording ends") };
         let (title, sub) = match (off || e_recording(&self.engine), whole) {
-            (false, true) => ("Tüm ekran kaydediliyor", format!("Oyunlara dönmek için {}", self.cfg.hotkey_mode.label())),
-            (false, false) => ("Yalnızca oyunlar kaydediliyor", format!("Tüm ekran için {}", self.cfg.hotkey_mode.label())),
-            (true, true) => ("Tüm ekran seçildi", later.into()),
-            (true, false) => ("Oyunlar seçildi", later.into()),
+            (false, true) => (tr!("Tüm ekran kaydediliyor", "Capturing the full screen"), trf!("Oyunlara dönmek için {}", "{} to go back to games", self.cfg.hotkey_mode.label())),
+            (false, false) => (tr!("Yalnızca oyunlar kaydediliyor", "Capturing games only"), trf!("Tüm ekran için {}", "{} for full screen", self.cfg.hotkey_mode.label())),
+            (true, true) => (tr!("Tüm ekran seçildi", "Full screen selected"), later.into()),
+            (true, false) => (tr!("Oyunlar seçildi", "Games selected"), later.into()),
         };
         log(title);
         if self.cfg.overlay {
@@ -436,19 +463,28 @@ impl App {
                 }
                 if self.cfg.overlay {
                     let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let title = if name.ends_with(" kayıt") { "Kayıt tamamlandı" } else if is_auto(&name) { "Tepkinden klip alındı" } else { "Klip alındı" };
+                    let title = if is_long(&name) { tr!("Kayıt tamamlandı", "Recording saved") } else if is_auto(&name) { tr!("Tepkinden klip alındı", "Clip saved from your reaction") } else { tr!("Klip alındı", "Clip saved") };
                     let i = crate::media::mp4::probe(&p).unwrap_or_default();
                     let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                     self.toast.show(title, &format!("{game} · {} · {}", crate::util::fmt_time(i.duration), crate::util::fmt_size(size)), false);
                 }
             }
-            Err(e) => self.toast_err("Klip kaydedilemedi", &e),
+            Err(e) => self.toast_err(tr!("Klip kaydedilemedi", "Could not save clip"), &e),
         }
     }
 
     fn reload(&mut self) {
         let new = Config::load();
         let old = std::mem::replace(&mut self.cfg, new);
+        if old.lang != self.cfg.lang {
+            // Süren kayda dokunmadan yazılar yenilensin
+            let name = self.desktop_target().name;
+            if let Some(e) = self.engine.as_mut().filter(|e| e.target.hwnd == 0) {
+                e.target.name = name;
+            }
+            self.register_hotkeys();
+            tray(self.hwnd, NIM_MODIFY, &self.status);
+        }
         if old.hotkey_clip != self.cfg.hotkey_clip || old.hotkey_record != self.cfg.hotkey_record || old.hotkey_mode != self.cfg.hotkey_mode {
             self.register_hotkeys();
         }
@@ -505,6 +541,7 @@ fn post_saved(hwnd: isize, r: Res<PathBuf>) {
     }
 }
 
+/// Kayıt adı eski kalır: Görev Yöneticisi'nden kapatılmış başlangıç, ad değişince geri açılmasın.
 fn set_autostart(on: bool) {
     unsafe {
         let run = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -526,10 +563,10 @@ fn tray(hwnd: HWND, op: NOTIFY_ICON_MESSAGE, s: &Status) {
         let live = matches!(s.state, State::Buffering | State::Recording).then(|| live_icon(d.hIcon)).flatten();
         d.hIcon = live.unwrap_or(d.hIcon);
         let t = match s.state {
-            State::Idle => "RustMoment · oyun bekleniyor".to_string(),
-            State::Buffering => format!("RustMoment · {} kaydediliyor", s.game),
-            State::Recording => format!("RustMoment · KAYIT · {}", s.game),
-            State::Disabled => "RustMoment · yakalama kapalı".into(),
+            State::Idle => tr!("RustMoments · oyun bekleniyor", "RustMoments · waiting for a game").to_string(),
+            State::Buffering => trf!("RustMoments · {} kaydediliyor", "RustMoments · capturing {}", s.game),
+            State::Recording => trf!("RustMoments · KAYIT · {}", "RustMoments · REC · {}", s.game),
+            State::Disabled => tr!("RustMoments · yakalama kapalı", "RustMoments · capture is off").into(),
         };
         for (a, b) in d.szTip.iter_mut().take(127).zip(t.encode_utf16()) {
             *a = b;
@@ -625,13 +662,13 @@ unsafe fn menu(hwnd: HWND) {
     let add = |id: usize, t: &str| {
         let _ = AppendMenuW(m, if t.is_empty() { MF_SEPARATOR } else { MF_STRING }, id, &HSTRING::from(t));
     };
-    add(1, "RustMoment'i aç");
+    add(1, tr!("RustMoments'ı aç", "Open RustMoments"));
     add(0, "");
-    add(2, &format!("Klip kaydet\t{clip_key}"));
-    add(3, &format!("{}\t{rec_key}", if rec { "Kaydı durdur" } else { "Kaydı başlat" }));
-    add(4, if paused { "Yakalamayı sürdür" } else { "Yakalamayı duraklat" });
+    add(2, &trf!("Klip kaydet\t{clip_key}", "Save clip\t{clip_key}"));
+    add(3, &format!("{}\t{rec_key}", if rec { tr!("Kaydı durdur", "Stop recording") } else { tr!("Kaydı başlat", "Start recording") }));
+    add(4, if paused { tr!("Yakalamayı sürdür", "Resume capture") } else { tr!("Yakalamayı duraklat", "Pause capture") });
     add(0, "");
-    add(5, "Çıkış");
+    add(5, tr!("Çıkış", "Quit"));
     let mut p = POINT::default();
     let _ = GetCursorPos(&mut p);
     let _ = SetForegroundWindow(hwnd);
@@ -729,21 +766,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 pub fn run() -> Res<()> {
     crate::update::wait_for(|| crate::ipc::daemon_window().is_none());
     unsafe {
-        if crate::ipc::daemon_window().is_some() {
+        if !crate::ipc::alone("ServisKilidi", || crate::ipc::daemon_window().is_some()) {
             return Ok(());
         }
+        let trouble = crate::renamed::run();
         crate::util::log_init("servis");
+        if let Some(e) = trouble {
+            crate::util::log(&format!("yeni ada geçiş: {e}"));
+        }
         crate::update::start();
         crate::install::note_version();
         let inst: HINSTANCE = GetModuleHandleW(None).map_err(|e| e.to_string())?.into();
         // Program klasörü taşındıysa başlangıç kaydı yeni yere güncellensin
-        if std::env::var_os("RUSTMOMENT_HOME").is_none() && crate::config::Config::load().autostart {
+        if !crate::util::isolated() && crate::config::Config::load().autostart {
             set_autostart(true);
         }
         let class = daemon_class();
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() });
         // Mesaj penceresi değil: TaskbarCreated / ENDSESSION yayınlarını almalı
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, &class, w!("RustMoment"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None).map_err(|e| e.to_string())?;
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, &class, w!("RustMoments"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None).map_err(|e| e.to_string())?;
         let mut app = App {
             hwnd,
             cfg: Config::load(),
@@ -756,6 +797,7 @@ pub fn run() -> Res<()> {
             wide_keys: false,
             game_fg: 0,
             retry_at: Instant::now(),
+            stopping: None,
             paused: false,
             restart: false,
             leaving: false,
@@ -770,7 +812,7 @@ pub fn run() -> Res<()> {
         tray(hwnd, NIM_ADD, &app.status);
         app.tick();
         APP.with(|a| *a.borrow_mut() = Some(app));
-        SetTimer(Some(hwnd), TICK, 2000, None);
+        SetTimer(Some(hwnd), TICK, TICK_MS, None);
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         log("servis hazır");
         let mut m = MSG::default();

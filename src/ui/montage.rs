@@ -159,11 +159,11 @@ impl Worker {
             self.gpu.texture(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?.GetDesc(&mut d);
             d.MiscFlags = D3D11_RESOURCE_MISC_SHARED.0 as u32;
             let mut t = None;
-            self.gpu.dev.CreateTexture2D(&d, None, Some(&mut t)).ctx("önizleme")?;
+            self.gpu.dev.CreateTexture2D(&d, None, Some(&mut t)).ctx(tr!("önizleme", "preview"))?;
             let t = t.unwrap();
-            let h = t.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()).ctx("önizleme")?;
+            let h = t.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()).ctx(tr!("önizleme", "preview"))?;
             let mut o: Option<ID3D11Texture2D> = None;
-            self.ui.dev.OpenSharedResource(h, &mut o).ctx("önizleme")?;
+            self.ui.dev.OpenSharedResource(h, &mut o).ctx(tr!("önizleme", "preview"))?;
             *self.s.view.lock().unwrap() = Some((srv(&self.ui, &o.unwrap())?, size.0 as f32 / size.1 as f32));
             Ok(t)
         }
@@ -235,7 +235,7 @@ impl Worker {
             None => {
                 self.s.busy.store(true, Release);
                 let s = self.s.clone();
-                let r = sound(&k.parts, &k.look, k.heard.as_deref(), &k.plan, &mut self.sounds, &|| if s.pending() { Err("yarıda".into()) } else { Ok(()) });
+                let r = sound(&k.parts, &k.look, k.heard.as_deref(), &k.plan, &mut self.sounds, &|| if s.pending() { Err(tr!("yarıda", "interrupted").into()) } else { Ok(()) });
                 self.s.busy.store(false, Release);
                 if self.s.pending() {
                     return Ok(true);
@@ -386,7 +386,7 @@ impl Montage {
             file: old.and_then(|o| o.file.clone()),
             length: old.map_or(0, |o| o.length),
             heard: old.and_then(|o| o.heard.clone()),
-            name: "Montaj".into(),
+            name: tr!("Montaj", "Montage").into(),
             parts: None,
             loading: None,
             hearing: None,
@@ -629,12 +629,12 @@ impl Montage {
         }
         TopBottomPanel::top("ust").exact_height(56.0).show_separator_line(false).frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 12, right: 18, top: 0, bottom: 0 })).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                close |= button(ui, ic::BACK, "Klipler", None, true).on_hover_text("Kliplere dön (Esc); sahneler kaybolmaz").clicked();
+                close |= button(ui, ic::BACK, tr!("Klipler", "Clips"), None, true).on_hover_text(tr!("Kliplere dön (Esc); sahneler kaybolmaz", "Back to clips (Esc); your scenes are kept")).clicked();
                 ui.add_space(6.0);
-                ui.label(strong("Montaj", 16.0));
+                ui.label(strong(tr!("Montaj", "Montage"), 16.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ok = self.ready() && app.job.is_none() && !self.name.trim().is_empty();
-                    if button(ui, ic::SAVE, "Montajı oluştur", Some(ACCENT), ok).on_hover_text("Önizlemede gördüğünü video dosyası yapar").clicked() {
+                    if button(ui, ic::SAVE, tr!("Montajı oluştur", "Create montage"), Some(ACCENT), ok).on_hover_text(tr!("Önizlemede gördüğünü video dosyası yapar", "Turns what you see in the preview into a video file")).clicked() {
                         self.save(app);
                         close = true;
                     }
@@ -661,14 +661,14 @@ impl Montage {
     fn save(&mut self, app: &mut App) {
         let Some(parts) = self.parts.clone() else { return };
         self.view = None;
-        let dir = Path::new(&app.cfg.clips_dir).join("Montaj");
+        let dir = Path::new(&app.cfg.clips_dir).join(tr!("Montaj", "Montage"));
         let (look, heard, scenes, name) = (self.look.clone(), self.beats(), self.scenes.clone(), self.name.clone());
         app.picked = None;
-        app.run_job("Montaj hazırlanıyor", move |pr| {
-            std::fs::create_dir_all(&dir).map_err(|e| format!("Klasör açılamadı: {e}"))?;
+        app.run_job(tr!("Montaj hazırlanıyor", "Creating montage"), move |pr| {
+            std::fs::create_dir_all(&dir).map_err(|e| trf!("Klasör açılamadı: {e}", "Could not open the folder: {e}"))?;
             let out = unique_path(&dir, &sanitize(&name), "mp4");
             make(&parts, &look, heard.as_deref(), &scenes, &out, pr)?;
-            Ok(format!("Montaj hazır: {}", out.file_stem().unwrap_or_default().to_string_lossy()))
+            Ok(trf!("Montaj hazır: {}", "Montage ready: {}", out.file_stem().unwrap_or_default().to_string_lossy()))
         });
     }
 
@@ -706,11 +706,11 @@ impl Montage {
             p.rect_filled(b.expand(16.0), 12, Color32::from_black_alpha(200));
             p.galley(b.min, g, TEXT);
         } else if let Some((pr, _)) = &self.loading {
-            wait("Kliplerin iyi anları aranıyor", Some(pr.permille.load(Relaxed) as f32 / 1000.0));
+            wait(tr!("Kliplerin iyi anları aranıyor", "Looking for the best moments"), Some(pr.permille.load(Relaxed) as f32 / 1000.0));
         } else if self.hearing.is_some() {
-            wait("Müziğin ritmi bulunuyor", None);
+            wait(tr!("Müziğin ritmi bulunuyor", "Finding the beat of the music"), None);
         } else if self.view.as_ref().is_some_and(|v| v.s.busy.load(Acquire)) {
-            wait("Ses hazırlanıyor", None);
+            wait(tr!("Ses hazırlanıyor", "Preparing audio"), None);
         }
         let b = ui.interact(r, ui.id().with("onizleme"), Sense::click());
         if b.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) && !Popup::is_any_open(ui.ctx()) {
@@ -722,25 +722,25 @@ impl Montage {
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
         let on = self.view.as_ref().is_some_and(Viewer::wants_play);
         let mut b = |n: f32, g: Glyph, tip: &str| round_button(ui, pos2(all.center().x + n * 44.0, all.center().y), if n == 0.0 { 20.0 } else { 16.0 }, g, tip).clicked();
-        if b(-1.0, Glyph::Skip(false, true), "Önceki sahne (←)") {
+        if b(-1.0, Glyph::Skip(false, true), tr!("Önceki sahne (←)", "Previous scene (←)")) {
             self.select(self.sel.saturating_sub(1));
         }
-        if b(0.0, Glyph::Play(on), "Oynat / duraklat (Boşluk)") {
+        if b(0.0, Glyph::Play(on), tr!("Oynat / duraklat (Boşluk)", "Play / pause (Space)")) {
             self.toggle_play();
         }
-        if b(1.0, Glyph::Skip(true, true), "Sonraki sahne (→)") && self.sel + 1 < self.scenes.len() {
+        if b(1.0, Glyph::Skip(true, true), tr!("Sonraki sahne (→)", "Next scene (→)")) && self.sel + 1 < self.scenes.len() {
             self.select(self.sel + 1);
         }
         enter(ui, all, Layout::left_to_right(Align::Center), |ui| {
             let pos = self.view.as_ref().map_or(0.0, Viewer::pos);
             ui.label(strong(format!("{} / {}", fmt_time(pos), fmt_time(self.plan.total)), 14.0));
             ui.add_space(4.0);
-            ui.label(dim(format!("{} sahne", self.scenes.len())));
+            ui.label(dim(trf!("{} sahne", "Scenes: {}", self.scenes.len())));
             ui.add_space(6.0);
-            if icon_button(ui, ic::UNDO, "Geri al (Ctrl+Z)", self.at > 0).clicked() {
+            if icon_button(ui, ic::UNDO, tr!("Geri al (Ctrl+Z)", "Undo (Ctrl+Z)"), self.at > 0).clicked() {
                 self.restore(self.at - 1);
             }
-            if icon_button(ui, ic::REDO, "Yinele (Ctrl+Y)", self.at + 1 < self.history.len()).clicked() {
+            if icon_button(ui, ic::REDO, tr!("Yinele (Ctrl+Y)", "Redo (Ctrl+Y)"), self.at + 1 < self.history.len()).clicked() {
                 self.restore(self.at + 1);
             }
         });
@@ -750,10 +750,10 @@ impl Montage {
                 self.silent = false;
             }
             let quiet = self.silent || *v <= 0.0;
-            if icon_button(ui, if quiet { ic::MUTE } else { ic::VOLUME }, "Önizlemenin sesi (M)", true).clicked() {
+            if icon_button(ui, if quiet { ic::MUTE } else { ic::VOLUME }, tr!("Önizlemenin sesi (M)", "Preview volume (M)"), true).clicked() {
                 self.silent = !self.silent;
             }
-            if self.touched && button(ui, ic::REFRESH, "Baştan seç", None, true).on_hover_text("Sahneleri program yeniden seçsin").clicked() {
+            if self.touched && button(ui, ic::REFRESH, tr!("Baştan seç", "Pick again"), None, true).on_hover_text(tr!("Sahneleri program yeniden seçsin", "Let the app choose the scenes again")).clicked() {
                 self.touched = false;
             }
         });
@@ -812,7 +812,7 @@ impl Montage {
                     continue;
                 }
                 let resp = sure(ui.interact(r, ui.id().with(("sahne", i)), Sense::click_and_drag()));
-                resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, i == self.sel, format!("Sahne {}", i + 1)));
+                resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, i == self.sel, trf!("Sahne {}", "Scene {}", i + 1)));
                 if resp.drag_started() {
                     self.moving = Some(i);
                 }
@@ -844,7 +844,7 @@ impl Montage {
                 tag(r.left_top() + vec2(5.0, 5.0), Align2::LEFT_TOP, (i + 1).to_string());
                 let q = &self.plan.shots.get(i);
                 if let Some(q) = q {
-                    tag(r.right_bottom() - vec2(5.0, 5.0), Align2::RIGHT_BOTTOM, format!("{:.1} sn", q.len));
+                    tag(r.right_bottom() - vec2(5.0, 5.0), Align2::RIGHT_BOTTOM, trf!("{:.1} sn", "{:.1} s", q.len));
                     if i == self.sel {
                         let k = ((pos - q.start) / q.len).clamp(0.0, 1.0) as f32;
                         p.rect_filled(Rect::from_min_max(pos2(r.left() + 4.0, r.bottom() + 3.0), pos2(r.left() + 4.0 + (r.width() - 8.0) * k, r.bottom() + 6.0)), 2, Color32::WHITE);
@@ -861,7 +861,7 @@ impl Montage {
                 }
                 if self.moving.is_none() {
                     let name = self.parts.as_ref().map(|c| c[s.clip].path.file_stem().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
-                    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{name}\nTıkla: izle · Sürükle: yerini değiştir"));
+                    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(trf!("{name}\nTıkla: izle · Sürükle: yerini değiştir", "{name}\nClick: watch · Drag: move"));
                 }
             }
             if let (Some(_), Some(m)) = (self.moving, mouse) {
@@ -890,21 +890,21 @@ impl Montage {
         let c = &parts[s.clip];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(strong(format!("Sahne {}", i + 1), 14.0));
+            ui.label(strong(trf!("Sahne {}", "Scene {}", i + 1), 14.0));
             ui.add_space(4.0);
             let other = self.unused(i);
             if s.size == 0 {
-                ui.label(dim("Kırptığın hâliyle giriyor"));
+                ui.label(dim(tr!("Kırptığın hâliyle giriyor", "Used the way you trimmed it")));
                 ui.add_space(4.0);
             } else {
-                if button(ui, ic::REFRESH, "Başka an", None, other.is_some()).on_hover_text("Aynı klipten başka bir an koy").clicked() {
+                if button(ui, ic::REFRESH, tr!("Başka an", "Another moment"), None, other.is_some()).on_hover_text(tr!("Aynı klipten başka bir an koy", "Use another moment from the same clip")).clicked() {
                     self.change(app, i, |v| v[i].at = other.unwrap_or(s.at));
                 }
-                if button(ui, ic::ADD, "Bu klipten sahne ekle", None, other.is_some() && self.scenes.len() < 80).clicked() {
+                if button(ui, ic::ADD, tr!("Bu klipten sahne ekle", "Add scene from this clip"), None, other.is_some() && self.scenes.len() < 80).clicked() {
                     self.change(app, i + 1, |v| v.insert(i + 1, Scene { clip: s.clip, at: other.unwrap_or(s.at), size: 1 }));
                 }
             }
-            if button(ui, ic::DELETE, "Çıkar", None, self.scenes.len() > 1).on_hover_text("Sahneyi montajdan çıkar (Delete); klip silinmez").clicked() {
+            if button(ui, ic::DELETE, tr!("Çıkar", "Remove"), None, self.scenes.len() > 1).on_hover_text(tr!("Sahneyi montajdan çıkar (Delete); klip silinmez", "Remove the scene from the montage (Delete); the clip is not deleted")).clicked() {
                 self.remove(app);
             }
         });
@@ -932,7 +932,7 @@ impl Montage {
         }
         if s.size == 0 {
             self.scrub = false;
-            resp.on_hover_text("Bu klibi kırpmışsın; montajda tamamı görünür.\nDeğiştirmek için klibi açıp yeniden kırp");
+            resp.on_hover_text(tr!("Bu klibi kırpmışsın; montajda tamamı görünür.\nDeğiştirmek için klibi açıp yeniden kırp", "You trimmed this clip, so all of it is shown in the montage.\nTo change it, open the clip and trim it again"));
             return;
         }
         if resp.dragged() || resp.is_pointer_button_down_on() {
@@ -958,7 +958,7 @@ impl Montage {
         } else if std::mem::take(&mut self.scrub) {
             self.select(i);
         }
-        resp.on_hover_cursor(CursorIcon::ResizeHorizontal).on_hover_text("Sürükle: klibin hangi anı görünsün?\nTuruncu noktalar hareketli anlar");
+        resp.on_hover_cursor(CursorIcon::ResizeHorizontal).on_hover_text(tr!("Sürükle: klibin hangi anı görünsün?\nTuruncu noktalar hareketli anlar", "Drag to choose which part of the clip is shown.\nOrange dots mark active moments"));
     }
 
     fn settings(&mut self, ui: &mut Ui, app: &mut App) {
@@ -968,17 +968,17 @@ impl Montage {
                 ui.add_space(6.0);
                 ui.label(strong(t, 13.5));
             };
-            ui.label(strong("Tarz", 13.5));
-            segmented(ui, &mut self.look.style, &[(Style::Plain, "Sade"), (Style::Cinema, "Sinematik")]);
+            ui.label(strong(tr!("Tarz", "Style"), 13.5));
+            segmented(ui, &mut self.look.style, &[(Style::Plain, tr!("Sade", "Simple")), (Style::Cinema, tr!("Sinematik", "Cinematic"))]);
             ui.label(dim(match self.look.style {
-                Style::Cinema => "Sinema bantları ve yumuşak geçişler",
-                Style::Plain => "Efektsiz; sahneler düz geçişle art arda gelir",
+                Style::Cinema => tr!("Sinema bantları ve yumuşak geçişler", "Cinema bars and soft transitions"),
+                Style::Plain => tr!("Efektsiz; sahneler düz geçişle art arda gelir", "No effects; scenes follow each other with plain cuts"),
             }));
-            head(ui, "Müzik");
-            let mut pick = segmented(ui, &mut self.tune, &[(Tune::None, "Yok"), (Tune::File, "Kendi müziğim"), (Tune::Fast, "Hızlı"), (Tune::Calm, "Sakin")]) && self.tune == Tune::File && self.file.is_none();
+            head(ui, tr!("Müzik", "Music"));
+            let mut pick = segmented(ui, &mut self.tune, &[(Tune::None, tr!("Yok", "None")), (Tune::File, tr!("Kendi müziğim", "My music")), (Tune::Fast, tr!("Hızlı", "Fast")), (Tune::Calm, tr!("Sakin", "Calm"))]) && self.tune == Tune::File && self.file.is_none();
             if self.tune == Tune::File {
                 ui.horizontal(|ui| {
-                    pick |= button(ui, ic::MUSIC, if self.file.is_some() { "Değiştir" } else { "Müzik seç…" }, None, self.hearing.is_none()).clicked();
+                    pick |= button(ui, ic::MUSIC, if self.file.is_some() { tr!("Değiştir", "Change") } else { tr!("Müzik seç…", "Choose music…") }, None, self.hearing.is_none()).clicked();
                     let name = self.file.as_ref().and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy();
                     ui.add(Label::new(dim(name)).truncate());
                 });
@@ -990,8 +990,8 @@ impl Montage {
             if self.parts.as_ref().is_some_and(|p| p.iter().all(Part::trimmed)) {
                 self.length = 0;
             } else if {
-                head(ui, "Uzunluk");
-                segmented(ui, &mut self.length, &[(0, "Otomatik"), (15, "15 sn"), (30, "30 sn"), (60, "1 dk")])
+                head(ui, tr!("Uzunluk", "Length"));
+                segmented(ui, &mut self.length, &[(0, tr!("Otomatik", "Auto")), (15, tr!("15 sn", "15 sec")), (30, tr!("30 sn", "30 sec")), (60, tr!("1 dk", "1 min"))])
             } {
                 // Yeni uzunluk sahneleri baştan seçtirir; geri alınabilir
                 self.touched = false;
@@ -999,22 +999,22 @@ impl Montage {
                     s.2 = true;
                 }
             }
-            head(ui, "Görüntü");
-            segmented(ui, &mut self.look.vertical, &[(false, "Yatay 16:9"), (true, "Dikey 9:16")]);
-            head(ui, "Oyun sesi");
+            head(ui, tr!("Görüntü", "Orientation"));
+            segmented(ui, &mut self.look.vertical, &[(false, tr!("Yatay 16:9", "Landscape 16:9")), (true, tr!("Dikey 9:16", "Portrait 9:16"))]);
+            head(ui, tr!("Oyun sesi", "Game volume"));
             ui.horizontal(|ui| {
                 let mut v = self.look.game * 100.0;
                 slider(ui, &mut v, 0.0..=100.0, 100.0, 230.0, SES);
                 self.look.game = v.round() / 100.0;
-                amount(ui, format!("%{v:.0}"), 46.0);
+                amount(ui, trf!("%{v:.0}", "{v:.0}%"), 46.0);
             });
             ui.horizontal(|ui| {
                 toggle(ui, &mut self.look.voices);
-                ui.label("Mikrofon ve sohbet de duyulsun");
+                ui.label(tr!("Mikrofon ve sohbet de duyulsun", "Include microphone and chat"));
             });
-            head(ui, "Açılış yazısı");
-            ui.add(TextEdit::singleline(&mut self.look.title).hint_text("Boş kalabilir").char_limit(40).desired_width(280.0).margin(vec2(10.0, 8.0)));
-            head(ui, "Dosya adı");
+            head(ui, tr!("Açılış yazısı", "Opening title"));
+            ui.add(TextEdit::singleline(&mut self.look.title).hint_text(tr!("Boş kalabilir", "Can be left empty")).char_limit(40).desired_width(280.0).margin(vec2(10.0, 8.0)));
+            head(ui, tr!("Dosya adı", "File name"));
             ui.add(TextEdit::singleline(&mut self.name).desired_width(280.0).margin(vec2(10.0, 8.0)));
         });
     }

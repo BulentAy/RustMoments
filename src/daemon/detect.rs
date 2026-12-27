@@ -37,7 +37,7 @@ const NOT_GAMES: &[&str] = &[
     "steam", "steamwebhelper", "epicgameslauncher", "epicwebhelper", "riotclientux", "riotclientuxrender", "riotclientservices", "riot client", "leagueclient", "leagueclientux", "leagueclientuxrender",
     "battle.net", "eadesktop", "ealauncher", "origin", "upc", "ubisoftconnect", "galaxyclient", "launcher", "rockstarservice", "socialclubhelper", "launcherpatcher", "easyanticheat", "easyanticheat_eos", "beservice", "crashreportclient",
     "unitycrashhandler64", "unrealcefsubprocess", "wallpaper32", "wallpaper64", "ui32", "blender", "obs64", "soundpad", "vrmonitor", "vrserver", "unrealeditor", "ue4editor",
-    "chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "discord", "discordptb", "discordcanary", "spotify", "vlc", "mpc-hc64", "mpv", "potplayermini64", "code", "devenv", "explorer", "rustmoment", "claude", "whatsapp", "telegram", "photoshop", "powerpnt",
+    "chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "discord", "discordptb", "discordcanary", "spotify", "vlc", "mpc-hc64", "mpv", "potplayermini64", "code", "devenv", "explorer", "rustmoment", "rustmoments", "claude", "whatsapp", "telegram", "photoshop", "powerpnt",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

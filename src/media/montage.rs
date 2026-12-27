@@ -5,7 +5,9 @@ use super::export::{Aspect, Edit, Overlay};
 use super::image::Image;
 use super::mp4::{video_load, Info, Kind, Muxer, TrackDesc};
 use super::rhythm::{compose, listen, moments, Beats, RATE};
+use super::sfx::Mixer;
 use super::text;
+use super::voice::{Track, Voice};
 use crate::config::Codec;
 use crate::discord::Progress;
 use crate::engine::aac::{Aac, FRAME, FRAME_100NS};
@@ -78,7 +80,7 @@ impl Part {
     fn open(path: PathBuf, edit: Edit, info: Info, pr: &Progress) -> Res<Self> {
         let segs: Vec<_> = edit.segments.iter().copied().filter(|s| s.1 - s.0 >= 0.4).collect();
         let segs = if segs.is_empty() { edit.segments.clone() } else { segs };
-        let mut rd: Vec<_> = readers(&path, &edit, &info, false, true)?.into_iter().map(|r| r.0).collect();
+        let mut rd: Vec<_> = readers(&path, &edit, &info, false, true)?.into_iter().map(Track::reader).collect();
         let (moments, loud) = moments(&mut rd, &segs, &video_load(&path), &|| pr.check())?;
         // Sessiz klip aşırı yükseltilmez
         let level = if loud > 0.004 { (0.17 / loud).clamp(0.25, 4.0) } else { 1.0 };
@@ -109,7 +111,7 @@ impl Part {
 pub fn analyse(list: Vec<(PathBuf, Edit, Info)>, pr: &Progress) -> Res<Vec<Part>> {
     let n = list.len();
     if n == 0 {
-        return Err("Montaj için klip seçilmedi".into());
+        return Err(tr!("Montaj için klip seçilmedi", "No clips selected for the montage").into());
     }
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let out: Mutex<Vec<Option<Res<Part>>>> = Mutex::new((0..n).map(|_| None).collect());
@@ -134,7 +136,7 @@ pub fn analyse(list: Vec<(PathBuf, Edit, Info)>, pr: &Progress) -> Res<Vec<Part>
 
 /// Müziğin vuruşları
 pub fn hear(p: &Path, pr: &Progress) -> Res<Beats> {
-    let mut r = AudioReader::open_any(p).map_err(|_| "Bu müzik dosyası açılamadı; başka bir dosya dene")?;
+    let mut r = AudioReader::open_any(p).map_err(|_| tr!("Bu müzik dosyası açılamadı; başka bir dosya dene", "Could not open this music file; try another one"))?;
     listen(&mut r, &|| pr.check())
 }
 
@@ -256,15 +258,15 @@ fn score(b: &Beats, lead: usize, count: usize) -> Score {
     Score { beats: out, parts }
 }
 
-fn readers(p: &Path, e: &Edit, info: &Info, voices: bool, detect: bool) -> Res<Vec<(AudioReader, f32)>> {
+fn readers(p: &Path, e: &Edit, info: &Info, voices: bool, detect: bool) -> Res<Vec<Track>> {
     let named = e.audio.iter().any(|a| a.name == "Ses");
     let mut v = vec![];
     for a in &e.audio {
-        let voice = named && a.name != "Ses";
+        let voice = named && matches!(a.name.as_str(), "Sohbet" | "Mikrofon");
         if a.index >= info.audio.len() || voice && (detect || !voices) || !detect && (a.muted || a.volume < 0.001) {
             continue;
         }
-        v.push((AudioReader::open(p, a.index)?, if detect { 1.0 } else { a.volume }));
+        v.push(if detect { Track::open(p, a.index, 1.0, Voice::Normal) } else { Track::open(p, a.index, a.volume, a.voice) }?);
     }
     Ok(v)
 }
@@ -391,10 +393,10 @@ pub fn sound(parts: &[Part], look: &Look, heard: Option<&Beats>, plan: &Plan, ke
                 Some(v) => v,
                 None => {
                     let mut v = vec![0f32; n * 2];
-                    for (mut r, g) in readers(&c.path, &c.edit, &c.info, look.voices, false)? {
+                    for mut r in readers(&c.path, &c.edit, &c.info, look.voices, false)? {
                         r.seek(s.from)?;
                         for (j, x) in v.chunks_mut(96000).enumerate() {
-                            r.mix(first + j as i64 * 48000, x, g)?;
+                            r.mix(first + j as i64 * 48000, x)?;
                         }
                     }
                     // Kesip atılan bölümün sesi duyulmaz
@@ -409,6 +411,17 @@ pub fn sound(parts: &[Part], look: &Look, heard: Option<&Beats>, plan: &Plan, ke
             let at = (s.start * RATE).round() as usize * 2;
             for (o, x) in pcm.iter_mut().skip(at).zip(&src) {
                 *o += x * gain;
+            }
+            // Efektin düzeyi zaten ayarlıdır; klibin sessizliği için yükseltilmez
+            let here = [(s.from, s.from + s.len)];
+            let mut fx = Mixer::new(&c.edit.sounds, &here, &here)?;
+            if !fx.is_empty() {
+                let mut v = vec![0f32; src.len()];
+                fx.mix(&mut v);
+                soften(&mut v, 720);
+                for (o, x) in pcm.iter_mut().skip(at).zip(&v) {
+                    *o += x * look.game;
+                }
             }
             used.insert(key, src);
         }
@@ -532,14 +545,14 @@ impl Stage {
             let tex = make()?;
             let tex = (tex.clone(), srv(gpu, &tex)?);
             let out = make()?;
-            d.CreateRenderTargetView(&out, None, Some(&mut rtv)).ctx("yüzey")?;
+            d.CreateRenderTargetView(&out, None, Some(&mut rtv)).ctx(tr!("yüzey", "surface"))?;
             Ok(Self { gpu: gpu.clone(), vs: vs.unwrap(), ps: ps.unwrap(), cb: cb.unwrap(), sampler: sampler.unwrap(), raster: raster.unwrap(), tex, title: None, out, rtv: rtv.unwrap(), size })
         }
     }
 
     fn title(gpu: &Gpu, size: (u32, u32), t: &str) -> Res<(ID3D11ShaderResourceView, f32, f32)> {
         let short = size.0.min(size.1) as f32;
-        let make = |px: f32| -> Res<Image> { text::raster(t, "Segoe UI Semibold", px, [255, 255, 255], true, false) };
+        let make = |px: f32| -> Res<Image> { text::raster(t, "Segoe UI Semibold", px, [255, 255, 255], true, false, 8192.0) };
         let mut i = make(short * 0.12)?;
         let room = size.0 as f32 * 0.84;
         if i.w as f32 > room {
@@ -548,7 +561,7 @@ impl Stage {
         let desc = D3D11_TEXTURE2D_DESC { Width: i.w, Height: i.h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
         let init = D3D11_SUBRESOURCE_DATA { pSysMem: i.bgra.as_ptr() as _, SysMemPitch: i.w * 4, SysMemSlicePitch: 0 };
         let mut x = None;
-        unsafe { gpu.dev.CreateTexture2D(&desc, Some(&init), Some(&mut x)).ctx("başlık")? };
+        unsafe { gpu.dev.CreateTexture2D(&desc, Some(&init), Some(&mut x)).ctx(tr!("başlık", "title"))? };
         Ok((srv(gpu, &x.unwrap())?, i.w as f32 / size.0 as f32, i.h as f32 / size.1 as f32))
     }
 
@@ -632,7 +645,7 @@ impl Source {
     }
 
     fn load(&mut self, st: &Stage) -> Res<()> {
-        let f = self.now.as_ref().ok_or("klip okunamadı")?;
+        let f = self.now.as_ref().ok_or(tr!("klip okunamadı", "could not read the clip"))?;
         if f.pts == self.shown {
             return Ok(());
         }
@@ -676,12 +689,12 @@ impl Show {
     /// `ahead`: kareler sırayla isteniyor
     pub fn draw(&mut self, parts: &Arc<Vec<Part>>, look: &Look, plan: &Plan, t: f64, half: f64, ahead: bool) -> Res<()> {
         let i = plan.index(t, half);
-        let s = plan.shots.get(i).ok_or("Montajda sahne kalmadı")?;
+        let s = plan.shots.get(i).ok_or(tr!("Montajda sahne kalmadı", "The montage has no scenes left"))?;
         let t = (t - s.start).clamp(0.0, s.len);
         if self.soon.as_ref().is_some_and(|n| n.0 == s.clip && n.1 == s.from) {
             let (.., th) = self.soon.take().unwrap();
             self.src = None;
-            self.src = Some(th.join().map_err(|_| "klip açılamadı")??);
+            self.src = Some(th.join().map_err(|_| tr!("klip açılamadı", "could not open the clip"))??);
         }
         if self.src.as_ref().is_none_or(|x| x.clip != s.clip) {
             self.src = None;

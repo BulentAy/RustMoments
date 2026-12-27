@@ -50,22 +50,50 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("RUSTMOMENT_HOME").map(PathBuf::from)
 }
 
+/// Denemede çalışan kopya: kurulu programın klasörlerine, pencerelerine ve başlangıç kaydına karışmaz.
+pub fn isolated() -> bool {
+    home().is_some() || base_dir().is_some()
+}
+
+/// Yalnızca denemeler: AppData ve Videolar'ın yerine geçen klasör; adlandırma gerçek kurulumdaki gibidir
+fn base_dir() -> Option<PathBuf> {
+    if cfg!(feature = "uitest") { std::env::var_os("RUSTMOMENT_BASE").map(PathBuf::from) } else { None }
+}
+
+pub const NAME: &str = "RustMoments";
+/// 0.7.0 ve öncesinin adı
+pub const OLD_NAME: &str = "RustMoment";
+
+/// Programın klasörlerinin durduğu yerler: ayarlar, önbellek, klipler
+pub fn roots() -> [PathBuf; 3] {
+    match base_dir() {
+        Some(b) => ["Roaming", "Local", "Videos"].map(|n| b.join(n)),
+        None => [&FOLDERID_RoamingAppData, &FOLDERID_LocalAppData, &FOLDERID_Videos].map(known),
+    }
+}
+
+/// Eski adlı klasör henüz taşınamadıysa (`renamed`) o kullanılır.
+fn named(root: &Path) -> PathBuf {
+    let (new, old) = (root.join(NAME), root.join(OLD_NAME));
+    if !new.exists() && old.exists() { old } else { new }
+}
+
 fn ensured(p: PathBuf) -> PathBuf {
     let _ = std::fs::create_dir_all(&p);
     p
 }
 
 pub fn config_dir() -> PathBuf {
-    ensured(home().unwrap_or_else(|| known(&FOLDERID_RoamingAppData).join("RustMoment")))
+    ensured(home().unwrap_or_else(|| named(&roots()[0])))
 }
 pub fn cache_dir() -> PathBuf {
-    ensured(home().map(|h| h.join("cache")).unwrap_or_else(|| known(&FOLDERID_LocalAppData).join("RustMoment")))
+    ensured(home().map(|h| h.join("cache")).unwrap_or_else(|| named(&roots()[1])))
 }
 pub fn videos_dir() -> PathBuf {
     known(&FOLDERID_Videos)
 }
 pub fn default_clips_dir() -> PathBuf {
-    home().map(|h| h.join("clips")).unwrap_or_else(|| known(&FOLDERID_Videos).join("RustMoment"))
+    home().map(|h| h.join("clips")).unwrap_or_else(|| named(&roots()[2]))
 }
 
 static LOG: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
@@ -121,7 +149,7 @@ pub fn sanitize(name: &str) -> String {
         .collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let s = s.trim_matches(['.', ' ']).to_string();
-    if s.is_empty() { "Bilinmeyen".into() } else { s.chars().take(80).collect() }
+    if s.is_empty() { tr!("Bilinmeyen", "Unknown").into() } else { s.chars().take(80).collect() }
 }
 
 /// Var olan dosyayı ezmemek için gerekirse ` (2)` ekler.
@@ -193,6 +221,6 @@ pub fn fmt_date(t: std::time::SystemTime) -> String {
             return String::new();
         }
     }
-    let m = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"][(l.wMonth.max(1) as usize - 1).min(11)];
+    let m = tr!(["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"], ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])[(l.wMonth.max(1) as usize - 1).min(11)];
     format!("{} {m} {}, {:02}:{:02}", l.wDay, l.wYear, l.wHour, l.wMinute)
 }

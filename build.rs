@@ -2,8 +2,8 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     let mut res = winresource::WindowsResource::new();
     res.set_icon_with_id("assets/icon.ico", "1");
-    res.set("ProductName", "RustMoment");
-    res.set("FileDescription", "RustMoment");
+    res.set("ProductName", "RustMoments");
+    res.set("FileDescription", "RustMoments");
     // Yönetici izni istenmesin; iletişim kutuları güncel Windows görünümünde olsun
     res.set_manifest(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
