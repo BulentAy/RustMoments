@@ -258,6 +258,9 @@ impl App {
                             if menu_item(ui, ic::FILM, if self.picked.as_ref().is_some_and(|v| v.contains(&c.path)) { "Montajdan çıkar" } else { "Montaj için seç" }, None, true) {
                                 self.toggle_pick(&c.path);
                             }
+                            if c.narrow && menu_item(ui, ic::FULL, "16:9'a uzat (kopya)", None, self.job.is_none()) {
+                                self.widen_clip(c);
+                            }
                             if menu_item(ui, ic::EDIT, "Yeniden adlandır", None, true) {
                                 self.dialog = Some(Dialog::Rename { path: c.path.clone(), name: c.name.clone() });
                             }
@@ -413,6 +416,7 @@ impl App {
                 if let (true, Some(i)) = (now != was, now) {
                     (c.height, c.fps, c.bitrate_mbps) = LEVELS[i];
                 }
+                row(ui, "Dar görüntüyü 16:9'a uzat", "4:3 gibi çözünürlükte oynarken klip ekranda gördüğün gibi çıkar. Siyah kenarla oynuyorsan kapat", |ui| toggle(ui, &mut c.stretch));
                 let mb = c.bitrate_mbps as u64 * 125_000 * c.clip_seconds as u64;
                 ui.label(dim(format!("Bir klip yaklaşık {}", fmt_size(mb))));
                 let key = Id::new("gelismis-goruntu");

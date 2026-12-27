@@ -7,12 +7,12 @@ use super::mic::MicTest;
 use super::montage::Montage;
 use super::recap::Recap;
 use super::theme::*;
-use crate::config::Config;
+use crate::config::{Codec, Config};
 use crate::daemon::detect::Window as Proc;
 use crate::discord::Progress;
 use crate::engine::audio::{Device, SpeakerMeter};
 use crate::engine::gpu::Gpu;
-use crate::media::export::Edit;
+use crate::media::export::{export, Edit, Opts};
 use crate::ipc::{self, Cmd, Shared, State, Status};
 use crate::session::Session;
 use crate::util::{log, spawn_self, Res};
@@ -265,6 +265,27 @@ impl App {
             c.request_repaint();
         });
         self.job = Some(Job { label: label.into(), pr, rx, share: None });
+    }
+
+    /// Dar klibin 16:9'a uzatılmış kopyasını çıkarır; asıl klip değişmez. Kesim, ses ve yıldız kopyaya da geçer.
+    pub fn widen_clip(&mut self, c: &Clip) {
+        let mbit = (c.size as f64 * 8.0 / c.dur.max(0.1) * 1.2).clamp(12e6, 100e6);
+        let out = crate::util::unique_path(c.path.parent().unwrap_or(Path::new(".")), &format!("{}{}", c.name, crate::engine::recorder::WIDE), "mp4");
+        // Programın dışında silinmiş aynı adlı kopyanın bilgileri yenisine geçmesin
+        self.meta.removed(&out);
+        let o = Opts { height: 0, fps: 0, bitrate: mbit as u32, codec: Codec::H264, limit: None, stems: true };
+        let mut m = self.meta.get(&c.path);
+        // Listede aslının yanında dursun
+        m.time = m.time.or_else(|| c.time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()));
+        (m.shares, m.seen) = (vec![], None);
+        let src = c.path.clone();
+        self.run_job("16:9'a uzatılıyor", move |pr| {
+            let r = crate::media::mp4::probe(&src).and_then(|i| export(&src, &out, &Edit { stretch: true, ..Edit::new(&i) }, &o, pr)).and_then(|_| MetaStore::leave(&out, m));
+            if r.is_err() {
+                let _ = std::fs::remove_file(&out);
+            }
+            r.map(|_| format!("Kaydedildi: {}", out.file_name().unwrap_or_default().to_string_lossy()))
+        });
     }
 
     /// SteelSeries kliplerini arka planda arar; bulununca onay penceresi açılır.

@@ -157,6 +157,8 @@ pub struct Edit {
     pub aspect: Aspect,
     /// Kırpma penceresinin yatay/dikey konumu 0..1
     pub crop_pos: f32,
+    /// Kırpmadan 16:9'a uzat
+    pub stretch: bool,
 }
 
 impl Edit {
@@ -171,7 +173,7 @@ impl Edit {
             .filter(|(n, _)| if mixed { *n > 0 } else { all || *n == 0 })
             .map(|(index, name)| AudioTrack { index, name: if name.is_empty() || name.contains("Handler") { "Ses".into() } else { name.clone() }, volume: 1.0, muted: false })
             .collect();
-        Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], covers: vec![], aspect: Aspect::Original, crop_pos: 0.5 }
+        Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], covers: vec![], aspect: Aspect::Original, crop_pos: 0.5, stretch: false }
     }
 
     /// Kareye basılacak resim, kutu ya da metin var
@@ -249,6 +251,7 @@ struct Plan {
 fn plan(e: &Edit, i: &Info, o: &Opts) -> Plan {
     let c = e.crop(i.width, i.height);
     let (cw, ch) = ((c.right - c.left) as f64, (c.bottom - c.top) as f64);
+    let cw = if e.stretch { crate::engine::screen::wide_width(ch) } else { cw };
     let src_fps = (i.fps.round() as u32).clamp(1, 240);
     let mut fps = if o.fps > 0 { src_fps.min(o.fps) } else { src_fps };
     let size = |h: f64| {
@@ -441,7 +444,9 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
         groups.push((MIX, on.clone()));
         groups.extend(on.iter().map(|a| (a.name.as_str(), vec![*a])));
     } else if !on.is_empty() {
-        groups.push(("Ses", on));
+        // Adı korunur: kopyanın ses ayarı kanalı adıyla bulur
+        let name = if o.stems { on[0].name.as_str() } else { "Ses" };
+        groups.push((name, on));
     }
     let mut audio = vec![];
     for (_, g) in &groups {
@@ -588,6 +593,19 @@ mod tests {
         let i = info(300.0);
         let p = plan(&Edit::new(&i), &i, &opts(10));
         assert!(p.out.1 <= 480 && p.fps == 30);
+    }
+    #[test]
+    fn stretch_keeps_whole_frame() {
+        let i = Info { width: 1568, ..info(10.0) };
+        let mut e = Edit::new(&i);
+        let o = Opts { limit: None, ..opts(10) };
+        assert_eq!(plan(&e, &i, &o).out, (1568, 1080));
+        e.stretch = true;
+        assert_eq!(plan(&e, &i, &o).out, (1920, 1080));
+        let c = e.crop(1568, 1080);
+        assert_eq!((c.right, c.bottom), (1568, 1080));
+        let i = Info { width: 1280, height: 960, ..i };
+        assert_eq!(plan(&e, &i, &o).out, (1706, 960));
     }
     #[test]
     fn split_and_crop() {

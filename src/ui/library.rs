@@ -20,6 +20,8 @@ pub struct Clip {
     pub time: SystemTime,
     /// Tepkiden kendiliğinden alındı
     pub auto: bool,
+    /// 16:9'dan dar yatay görüntü (4:3 gibi)
+    pub narrow: bool,
 }
 
 enum Thumb {
@@ -59,6 +61,7 @@ fn one(p: PathBuf, game: &str) -> Option<Clip> {
     let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     (i.width != 0).then(|| Clip {
         auto: is_auto(&name),
+        narrow: crate::engine::screen::is_narrow(i.width, i.height),
         name,
         game: game.into(),
         dur: i.duration,

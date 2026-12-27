@@ -164,6 +164,8 @@ pub struct Config {
     pub fps: u32,
     /// 0 = kaynak çözünürlüğü
     pub height: u32,
+    /// Dar çözünürlükte oynanan oyunu ekranda göründüğü gibi 16:9 kaydet
+    pub stretch: bool,
     pub codec: Codec,
     pub bitrate_mbps: u32,
     pub ring_in_ram: bool,
@@ -215,6 +217,7 @@ impl Default for Config {
             clip_seconds: 30,
             fps: 60,
             height: 0,
+            stretch: true,
             codec: Codec::H264,
             bitrate_mbps: 20,
             ring_in_ram: false,
@@ -303,6 +306,7 @@ impl Config {
             || self.clip_seconds != o.clip_seconds
             || self.fps != o.fps
             || self.height != o.height
+            || self.stretch != o.stretch
             || self.codec != o.codec
             || self.bitrate_mbps != o.bitrate_mbps
             || self.ring_in_ram != o.ring_in_ram

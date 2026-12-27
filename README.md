@@ -15,6 +15,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 - **Tepkinden klip alır.** İstersen bağırdığında, güldüğünde ya da sohbet coştuğunda o anı tuşa basmadan kaydeder; her oyunda çalışır. Senin olağan konuşma sesini öğrenir, ses bilgisayarından çıkmaz. Kayıt ayarlarından açılır, duyarlılığı seçilir. Bu klipler "Otomatik" etiketi taşır.
 - **Oyun bitince özet gösterir.** O oturumun klipleri küçük bir pencerede açılır: izle, yıldızla, sil, paylaş ya da tek tuşla montaj yap.
 - **Sesleri ayrı tutar.** Oyun sesi, sohbet (Discord, TeamSpeak, Mumble) ve mikrofon ayrı kanallardadır. Kayıttan sonra her birini kısabilir ya da kapatabilirsin.
+- **Dar çözünürlüğü uzatır.** 4:3 gibi bir çözünürlükte tam ekran oynarken klip, ekranda gördüğün gibi 16:9 kaydedilir. Eski dar kliplere sağ tıklayıp **16:9'a uzat** ile kopya çıkarabilirsin.
 - **Klibi düzenler.** Kırpma, bölme, aradan parça silme, yazı ekleme ve 9:16 gibi tuval boyutları. Göstermek istemediğin yerleri resimle ya da düz renk kutuyla kapatabilirsin. Asıl dosya değişmez.
 - **Montaj yapar.** Klipler sayfasında **Montaj**'a basıp klipleri seç. Program en hareketli anları bulup sade ya da sinematik biçimde birleştirir. Dosya oluşturmadan önce canlı izler; sahneleri çıkarır, sıralar ya da başka bir anla değiştirirsin. Kırptığın klipler kırptığın hâliyle girer. İstersen müzik eklersin; sahneler vuruşlarına oturur.
 - **Discord'da paylaşır.** Klibi istediğin boyuta küçültüp panoya koyar ya da eklediğin kanala doğrudan gönderir.

@@ -1,6 +1,6 @@
 //! Klip başına favori, açıklama ve paylaşım geçmişi (clips.json).
 use crate::media::export::{Cover, Edit};
-use crate::util::{config_dir, log};
+use crate::util::{config_dir, log, Ctx, Res};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -93,6 +93,11 @@ impl MetaStore {
         s.import();
         s.last = s.map.iter().filter(|m| m.1.seen.is_some()).max_by_key(|m| m.1.seen).map(|m| m.0.clone()).unwrap_or_default();
         s
+    }
+
+    /// Arka plan işinin ürettiği klibin bilgilerini `import` alsın diye bırakır.
+    pub fn leave(p: &Path, m: Meta) -> Res<()> {
+        std::fs::write(config_dir().join("aktar.json"), serde_json::to_vec(&BTreeMap::from([(key(p), m)])).ctx("bilgiler")?).ctx("bilgiler yazılamadı")
     }
 
     /// Başka programdan aktarılan bilgiler bir kez alınır; var olan kayıtlar değişmez.

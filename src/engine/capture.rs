@@ -1,6 +1,7 @@
 //! Windows Graphics Capture → GPU'da NV12 → donanım encoder. Kareler sistem belleğine hiç inmez.
 use super::encoder::{EncoderCfg, VideoEncoder};
 use super::gpu::{adapter_for_monitor, fit, Converter, Gpu};
+use super::screen::{wide_width, Screen};
 use super::recorder::{Sink, Stats, Target};
 use crate::config::Config;
 use crate::util::{log, now_100ns, Ctx, Res};
@@ -72,6 +73,12 @@ fn output_size(src: (i32, i32), height: u32) -> (u32, u32) {
     (even(w * s), even(h * s))
 }
 
+/// Kaydın boyutu; `wide`: kare 16:9'a uzatılacak
+fn record_size(crop: &RECT, wide: bool, height: u32) -> (u32, u32) {
+    let (w, h) = (crop.right - crop.left, crop.bottom - crop.top);
+    output_size((if wide { wide_width(h as f64).round() as i32 } else { w }, h), height)
+}
+
 pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop: &AtomicBool) -> Res<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -95,14 +102,17 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
         let _ = ses.SetMinUpdateInterval(TimeSpan { Duration: step / 2 });
 
         let mut crop = client_crop(hwnd, (size.Width, size.Height));
-        let out = output_size((crop.right - crop.left, crop.bottom - crop.top), cfg.height);
+        let mut screen = Screen::default();
+        let mut stretches = |c: &RECT| cfg.stretch && screen.stretches(hwnd, HMONITOR(t.monitor as _), (c.right - c.left, c.bottom - c.top));
+        let mut wide = stretches(&crop);
+        let out = record_size(&crop, wide, cfg.height);
         let mut enc = VideoEncoder::new(&gpu, &EncoderCfg { codec: cfg.codec, width: out.0, height: out.1, fps: cfg.fps, bitrate: cfg.bitrate_mbps * 1_000_000, offline: false })?;
         stats.width.store(out.0, Relaxed);
         stats.height.store(out.1, Relaxed);
         *stats.encoder.lock().unwrap() = format!("{} · {}", gpu.name, if cfg.codec == crate::config::Codec::H264 { "H.264" } else { "HEVC" });
         sink.lock().unwrap().set_size(out.0, out.1);
         ses.StartCapture().ctx("yakalama başlatılamadı")?;
-        log(&format!("yakalama: {}x{} → {}x{} @{} | {}", size.Width, size.Height, out.0, out.1, cfg.fps, enc.name));
+        log(&format!("yakalama: {}x{} → {}x{}{} @{} | {}", size.Width, size.Height, out.0, out.1, if wide { " (uzatıldı)" } else { "" }, cfg.fps, enc.name));
 
         let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).ctx("zamanlayıcı")?;
         let mut conv: Option<Converter> = None;
@@ -110,6 +120,8 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
         let start = now_100ns();
         let (mut tick, mut sent, mut mark, mut mark_sent) = (0i64, 0u64, start, 0u64);
         let mut mismatch = 0;
+        // Oyuna dönerken ekran modu pencereden geç oturur; uzatma ancak iki denetim üst üste "dar değil" derse bırakılır
+        let (mut flat, mut recheck) = (0, 0i64);
 
         let result = (|| -> Res<()> {
             while !stop.load(Relaxed) {
@@ -157,10 +169,13 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                 let cs = f.ContentSize().ctx("kare")?;
                 if away {
                     mismatch = 0;
-                } else if tick % 30 == 0 {
+                } else if tick % 30 == 0 || tick == recheck {
                     crop = client_crop(hwnd, (cs.Width, cs.Height));
+                    let now = stretches(&crop);
+                    flat = if now { 0 } else { flat + 1 };
+                    wide = now || wide && flat < 2;
                     let min = t.hwnd != 0 && IsIconic(hwnd).as_bool();
-                    let want = output_size((crop.right - crop.left, crop.bottom - crop.top), cfg.height);
+                    let want = record_size(&crop, wide, cfg.height);
                     mismatch = if want != out && !min { mismatch + 1 } else { 0 };
                     if mismatch * 30 > cfg.fps as i64 * 2 {
                         stats.restart.store(true, Release);
@@ -177,7 +192,9 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                         conv = Some(Converter::new(&gpu, ins, DXGI_FORMAT_B8G8R8A8_UNORM, out, DXGI_FORMAT_NV12)?);
                     }
                     let src = RECT { left: crop.left.min(ins.0 as i32 - 2), top: crop.top.min(ins.1 as i32 - 2), right: crop.right.min(ins.0 as i32), bottom: crop.bottom.min(ins.1 as i32) };
-                    let dst = fit(((src.right - src.left) as u32, (src.bottom - src.top) as u32), out);
+                    // Süren kayıtta çözünürlük değişirse de görüntü ekrandaki gibi kalır
+                    let (sw, sh) = ((src.right - src.left) as u32, (src.bottom - src.top) as u32);
+                    let dst = fit((if wide { wide_width(sh as f64).round() as u32 } else { sw }, sh), out);
                     conv.as_mut().unwrap().blt(tex, 0, &nv12, sub, src, dst)?;
                     enc.submit(&s, due, step)?;
                     sent += 1;
@@ -193,6 +210,8 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                     conv = None;
                     pool.Recreate(&d3d, fmt, 3, size).ctx("kare havuzu")?;
                     crop = client_crop(hwnd, (cs.Width, cs.Height));
+                    wide = stretches(&crop);
+                    recheck = tick + 6;
                 }
                 if due - mark >= 10_000_000 {
                     stats.fps_x10.store(((sent - mark_sent) as f64 * 1e8 / (due - mark) as f64).round() as u32, Relaxed);

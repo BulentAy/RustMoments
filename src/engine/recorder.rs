@@ -42,13 +42,17 @@ impl Live {
 }
 
 /// Tepkiden kendiliğinden alınan kliplerin ad eki; galeri onları bundan tanır
-const AUTO: &str = " tepki";
+pub const AUTO: &str = " tepki";
+
+/// Uzatılmış kopyanın adına eklenir
+pub const WIDE: &str = " (16x9)";
 
 /// Klip tepkiden mi alındı (yeniden adlandırılan klip artık kullanıcınındır)
 pub fn is_auto(stem: &str) -> bool {
     // Aynı saniyede ikinci klip: "… tepki (2)"
     let s = stem.rsplit_once(" (").filter(|x| x.1.strip_suffix(')').is_some_and(|n| n.parse::<u32>().is_ok())).map_or(stem, |x| x.0);
-    s.ends_with(AUTO)
+    // 16:9'a uzatılmış kopya da otomatik kliptir
+    s.strip_suffix(WIDE).unwrap_or(s).ends_with(AUTO)
 }
 
 #[derive(Default)]
