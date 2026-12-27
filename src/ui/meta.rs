@@ -31,6 +31,9 @@ pub struct Meta {
     /// Gizlenen yerler; program kapansa da klip açık hâliyle paylaşılmasın
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<Cover>,
+    /// 16:9 kopyası çıkarıldı; kopya silinse de kendiliğinden yeniden çıkarılmaz
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub widened: bool,
 }
 
 impl Meta {

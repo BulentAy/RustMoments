@@ -416,7 +416,6 @@ impl App {
                 if let (true, Some(i)) = (now != was, now) {
                     (c.height, c.fps, c.bitrate_mbps) = LEVELS[i];
                 }
-                row(ui, "Dar görüntüyü 16:9'a uzat", "4:3 gibi çözünürlükte oynarken klip ekranda gördüğün gibi çıkar. Siyah kenarla oynuyorsan kapat", |ui| toggle(ui, &mut c.stretch));
                 let mb = c.bitrate_mbps as u64 * 125_000 * c.clip_seconds as u64;
                 ui.label(dim(format!("Bir klip yaklaşık {}", fmt_size(mb))));
                 let key = Id::new("gelismis-goruntu");
@@ -436,6 +435,12 @@ impl App {
                 row(ui, "Fare imlecini göster", "", |ui| toggle(ui, &mut self.cfg.cursor));
                 });
                 ui.data_mut(|d| d.insert_temp(key, adv));
+            });
+            card(ui, |ui| {
+                let c = &mut self.cfg;
+                ui.label(strong("Dar görüntü (4:3)", 16.0));
+                row(ui, "Yeni klipleri otomatik 16:9 al", "Dar çözünürlükte oynarken klip ekranda gördüğün gibi çıkar. Siyah kenarla oynuyorsan kapat", |ui| toggle(ui, &mut c.stretch));
+                row(ui, "Eski dar klipleri otomatik 16:9 yap", "Klipler sayfası açıkken sırayla kopyaları çıkarılır. Asılları silinmez, kopyalar ek yer kaplar", |ui| toggle(ui, &mut c.widen_old));
             });
             card(ui, |ui| {
                 ui.label(strong("Klip alınca", 16.0));

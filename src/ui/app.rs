@@ -7,7 +7,7 @@ use super::mic::MicTest;
 use super::montage::Montage;
 use super::recap::Recap;
 use super::theme::*;
-use crate::config::{Codec, Config};
+use crate::config::{CaptureMode, Codec, Config};
 use crate::daemon::detect::Window as Proc;
 use crate::discord::Progress;
 use crate::engine::audio::{Device, SpeakerMeter};
@@ -17,7 +17,7 @@ use crate::ipc::{self, Cmd, Shared, State, Status};
 use crate::session::Session;
 use crate::util::{log, spawn_self, Res};
 use egui::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver};
@@ -101,6 +101,10 @@ pub struct App {
     pub natives: HashMap<u64, ID3D11ShaderResourceView>,
     pub dialog: Option<Dialog>,
     pub job: Option<Job>,
+    /// 16:9 kopyası çıkarılan klip
+    widening: Option<PathBuf>,
+    /// Bu açılışta kendiliğinden denenen klipler; hata olursa durmadan yinelenmez
+    tried: HashSet<PathBuf>,
     pub notes: Vec<Note>,
     pub mics: Vec<Device>,
     pub speakers: Vec<Device>,
@@ -190,6 +194,8 @@ impl App {
             natives: HashMap::new(),
             dialog: None,
             job: None,
+            widening: None,
+            tried: HashSet::new(),
             notes: vec![],
             mics: vec![],
             speakers: vec![],
@@ -277,8 +283,11 @@ impl App {
         let mut m = self.meta.get(&c.path);
         // Listede aslının yanında dursun
         m.time = m.time.or_else(|| c.time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()));
-        (m.shares, m.seen) = (vec![], None);
+        (m.shares, m.seen, m.widened) = (vec![], None, false);
         let src = c.path.clone();
+        if self.job.is_none() {
+            self.widening = Some(src.clone());
+        }
         self.run_job("16:9'a uzatılıyor", move |pr| {
             let r = crate::media::mp4::probe(&src).and_then(|i| export(&src, &out, &Edit { stretch: true, ..Edit::new(&i) }, &o, pr)).and_then(|_| MetaStore::leave(&out, m));
             if r.is_err() {
@@ -286,6 +295,22 @@ impl App {
             }
             r.map(|_| format!("Kaydedildi: {}", out.file_name().unwrap_or_default().to_string_lossy()))
         });
+    }
+
+    /// Sıradaki dar klibi kendiliğinden çevirir; oyun oynanırken ya da kullanıcı başka bir şeyle uğraşırken beklenir.
+    fn widen_next(&mut self) {
+        let playing = self.status.state == State::Recording || self.status.state == State::Buffering && self.cfg.mode == CaptureMode::Game;
+        let here = cfg!(feature = "uitest") || self.ctx.input(|i| i.focused);
+        if !self.cfg.widen_old || self.small || self.job.is_some() || self.lib.loading || playing || !here {
+            return;
+        }
+        let next = self.lib.clips.iter().find(|c| {
+            c.narrow && !self.tried.contains(&c.path) && !self.meta.get(&c.path).widened && !c.path.with_file_name(format!("{}{}.mp4", c.name, crate::engine::recorder::WIDE)).exists()
+        });
+        if let Some(c) = next.cloned() {
+            self.tried.insert(c.path.clone());
+            self.widen_clip(&c);
+        }
     }
 
     /// SteelSeries kliplerini arka planda arar; bulununca onay penceresi açılır.
@@ -405,6 +430,9 @@ impl App {
                 new_scene(&self.ctx);
             }
         }
+        if idle {
+            self.widen_next();
+        }
         if self.lib.poll(&self.ctx) {
             if let Some(v) = &mut self.picked {
                 v.retain(|p| self.lib.clips.iter().any(|c| c.path == *p));
@@ -416,6 +444,9 @@ impl App {
         }
         if let Some(r) = self.job.as_ref().and_then(|j| j.rx.try_recv().ok()) {
             let share = self.job.take().and_then(|j| j.share);
+            if let Some(p) = self.widening.take().filter(|_| r.is_ok()) {
+                self.meta.edit(&p, |m| m.widened = true);
+            }
             match r {
                 Ok(m) => {
                     if let Some((p, to)) = share {
