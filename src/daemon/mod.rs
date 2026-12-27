@@ -706,6 +706,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     x if x == Cmd::SaveClip as usize => a.save_clip(),
                     x if x == Cmd::ToggleRecord as usize => a.toggle_record(),
                     x if x == Cmd::ReloadConfig as usize => a.reload(),
+                    x if x == Cmd::Resume as usize => {
+                        a.paused = false;
+                        a.tick();
+                    }
                     x if x == Cmd::Restart as usize => {
                         a.restart = true;
                         a.tick();

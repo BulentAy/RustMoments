@@ -380,7 +380,11 @@ impl App {
                         self.cfg.mode = if desk { CaptureMode::Desktop } else { CaptureMode::Game };
                     }
                 });
-                row(ui, "Masaüstü kaydı otomatik açık gelsin", "Kapatmış olsan bile program her başladığında yeniden açılır", |ui| toggle(ui, &mut self.cfg.desktop_auto));
+                row(ui, "Masaüstü kaydı otomatik açık gelsin", "Kapatmış ya da duraklatmış olsan bile program her açıldığında yeniden başlar", |ui| {
+                    if toggle(ui, &mut self.cfg.desktop_auto).changed() {
+                        super::app::open_desktop(&mut self.cfg);
+                    }
+                });
                 ui.separator();
                 row(ui, "Klip süresi", "Kısayola basınca geriye dönük kaydedilen süre", |ui| {
                     amount(ui, fmt_len(self.cfg.clip_seconds), 96.0);

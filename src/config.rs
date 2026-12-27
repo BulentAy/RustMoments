@@ -158,7 +158,7 @@ pub struct Webhook {
 pub struct Config {
     pub enabled: bool,
     pub mode: CaptureMode,
-    /// Program her başladığında masaüstü kaydı açık gelsin
+    /// Program her açıldığında masaüstü kaydı açık gelsin, duraklatılmışsa da sürsün
     pub desktop_auto: bool,
     pub clip_seconds: u32,
     pub fps: u32,
@@ -281,16 +281,17 @@ impl Config {
 
     pub fn save(&self) -> Res<()> {
         let path = Self::path();
-        let tmp = path.with_extension("tmp");
+        // Servis ve arayüz aynı anda kaydedebilir
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         std::fs::write(&tmp, serde_json::to_vec_pretty(self).ctx("config")?).ctx("config yazılamadı")?;
         std::fs::rename(&tmp, &path).ctx("config yazılamadı")
     }
 
-    /// Servis açılırken: masaüstü kaydı kendiliğinden açılacaksa açar. `true`: ayar değişti
+    /// Program açılırken: masaüstü kaydı kendiliğinden açılacaksa açar. `true`: ayar değişti
     pub fn on_start(&mut self) -> bool {
-        let open = self.desktop_auto && self.mode != CaptureMode::Desktop;
+        let open = self.desktop_auto && (self.mode != CaptureMode::Desktop || !self.enabled);
         if open {
-            self.mode = CaptureMode::Desktop;
+            (self.mode, self.enabled) = (CaptureMode::Desktop, true);
         }
         open
     }
@@ -328,5 +329,10 @@ mod tests {
         c.desktop_auto = true;
         assert!(c.on_start() && c.mode == CaptureMode::Desktop);
         assert!(!c.on_start());
+        // Duraklatılmış yakalama da açılır, ama yalnızca ayar açıksa
+        c.enabled = false;
+        assert!(c.on_start() && c.enabled);
+        (c.enabled, c.desktop_auto) = (false, false);
+        assert!(!c.on_start() && !c.enabled);
     }
 }

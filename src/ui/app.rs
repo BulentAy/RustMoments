@@ -122,9 +122,22 @@ pub struct App {
     blink: Instant,
 }
 
+/// Masaüstü kaydı otomatik açılacaksa açar; simge menüsünden duraklatıldıysa sürdürür.
+pub fn open_desktop(cfg: &mut Config) {
+    if cfg.desktop_auto {
+        cfg.on_start();
+        ipc::send(Cmd::Resume);
+    }
+}
+
 impl App {
     pub fn new(ctx: Context, gpu: Gpu, hwnd: HWND, session: Option<Session>) -> Self {
-        let cfg = Config::load();
+        let mut cfg = Config::load();
+        let saved = cfg.clone();
+        // Servis hep açık kalır; kullanıcı için açılış pencerenin açılmasıdır. Farklıysa ilk karede kaydedilir
+        if session.is_none() && !std::env::args().any(|a| a == "--yeni") {
+            open_desktop(&mut cfg);
+        }
         let mut lib = Library::new(&ctx, &gpu);
         lib.only = session.as_ref().map(|s| s.clips.clone());
         lib.refresh(&ctx, &cfg.clips_dir);
@@ -148,7 +161,7 @@ impl App {
             ctx,
             gpu,
             hwnd: hwnd.0 as isize,
-            saved: cfg.clone(),
+            saved,
             cfg,
             shared: Shared::open(),
             status: Status::default(),
@@ -350,9 +363,10 @@ impl App {
                 self.lib.refresh(&self.ctx, &self.cfg.clips_dir);
             }
             // Kısayolla değişen ayar, arayüzdeki eski hâliyle ezilmesin
-            if s.modes != self.status.modes && self.cfg.mode == self.saved.mode {
-                self.cfg.mode = Config::load().mode;
-                self.saved.mode = self.cfg.mode;
+            if s.modes != self.status.modes && (self.cfg.mode, self.cfg.enabled) == (self.saved.mode, self.saved.enabled) {
+                let c = Config::load();
+                (self.cfg.mode, self.cfg.enabled) = (c.mode, c.enabled);
+                (self.saved.mode, self.saved.enabled) = (c.mode, c.enabled);
             }
             self.status = s;
         }

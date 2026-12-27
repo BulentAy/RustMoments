@@ -35,6 +35,8 @@ pub enum Cmd {
     Restart = 5,
     /// Kullanıcı çıkıyor: açık pencere de kapanır
     Exit = 6,
+    /// Simge menüsünden duraklatılan yakalamayı sürdür
+    Resume = 7,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
