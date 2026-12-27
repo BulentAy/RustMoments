@@ -374,7 +374,13 @@ impl App {
         page_title(ui, "Kayıt ayarları", "Oyun açılınca son anlar hazırda tutulur; kısayola basınca klip olur.");
         scroll(ui, |ui| {
             card(ui, |ui| {
-                row(ui, "Ne yakalansın", "Oyun modunda, oyun yokken ekran kartı hiç kullanılmaz", |ui| segmented(ui, &mut self.cfg.mode, &[(CaptureMode::Desktop, "Tüm ekran"), (CaptureMode::Game, "Oyunlar (otomatik)")]));
+                let mut desk = self.cfg.mode == CaptureMode::Desktop;
+                row(ui, "Masaüstünü kayıt al", if desk { "Oyun olmasa da ekranda ne varsa son anları hazırda tutulur" } else { "Kapalıyken yalnızca oyunlar kaydedilir; oyun yokken ekran kartı hiç kullanılmaz" }, |ui| {
+                    if toggle(ui, &mut desk).changed() {
+                        self.cfg.mode = if desk { CaptureMode::Desktop } else { CaptureMode::Game };
+                    }
+                });
+                row(ui, "Masaüstü kaydı otomatik açık gelsin", "Kapatmış olsan bile program her başladığında yeniden açılır", |ui| toggle(ui, &mut self.cfg.desktop_auto));
                 ui.separator();
                 row(ui, "Klip süresi", "Kısayola basınca geriye dönük kaydedilen süre", |ui| {
                     amount(ui, fmt_len(self.cfg.clip_seconds), 96.0);
@@ -386,7 +392,7 @@ impl App {
                 ui.separator();
                 row(ui, "Klip kaydet", "", |ui| self.hotkey(ui, 0));
                 row(ui, "Kaydı başlat / durdur", "Uzun kayıtlar için", |ui| self.hotkey(ui, 1));
-                row(ui, "Tüm ekran / oyunlar geçişi", "“Ne yakalansın” ayarını değiştirir; tampondaki son saniyeler silinir", |ui| self.hotkey(ui, 2));
+                row(ui, "Masaüstü / oyunlar geçişi", "“Masaüstünü kayıt al” ayarını açıp kapatır; tampondaki son saniyeler silinir", |ui| self.hotkey(ui, 2));
             });
             card(ui, |ui| {
                 let c = &mut self.cfg;

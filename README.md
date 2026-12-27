@@ -10,7 +10,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 
 ## Neler yapar
 
-- **Oyunu kendisi algılar.** Oyun açılınca kayda hazırlanır, kapanınca durur. İstersen tüm ekranı da yakalar.
+- **Oyunu kendisi algılar.** Oyun açılınca kayda hazırlanır, kapanınca durur. İstersen masaüstünü de kaydeder: Kayıt ayarları > **Masaüstünü kayıt al**. **Masaüstü kaydı otomatik açık gelsin** açıksa program her başladığında masaüstü kaydıyla başlar.
 - **Son anları klip yapar.** Kısayola basınca son 10 saniye ile 10 dakika arası kaydedilir. Uzun kayıt için ayrı bir tuş var. Kısayollar oyunda Ctrl ya da Shift basılıyken de çalışır. Kayıt alınırken saatin yanındaki simgede beyaz nokta görünür.
 - **Tepkinden klip alır.** İstersen bağırdığında, güldüğünde ya da sohbet coştuğunda o anı tuşa basmadan kaydeder; her oyunda çalışır. Senin olağan konuşma sesini öğrenir, ses bilgisayarından çıkmaz. Kayıt ayarlarından açılır, duyarlılığı seçilir. Bu klipler "Otomatik" etiketi taşır.
 - **Oyun bitince özet gösterir.** O oturumun klipleri küçük bir pencerede açılır: izle, yıldızla, sil, paylaş ya da tek tuşla montaj yap.

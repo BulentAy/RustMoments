@@ -158,6 +158,8 @@ pub struct Webhook {
 pub struct Config {
     pub enabled: bool,
     pub mode: CaptureMode,
+    /// Program her başladığında masaüstü kaydı açık gelsin
+    pub desktop_auto: bool,
     pub clip_seconds: u32,
     pub fps: u32,
     /// 0 = kaynak çözünürlüğü
@@ -209,6 +211,7 @@ impl Default for Config {
         Self {
             enabled: true,
             mode: CaptureMode::Game,
+            desktop_auto: false,
             clip_seconds: 30,
             fps: 60,
             height: 0,
@@ -283,6 +286,15 @@ impl Config {
         std::fs::rename(&tmp, &path).ctx("config yazılamadı")
     }
 
+    /// Servis açılırken: masaüstü kaydı kendiliğinden açılacaksa açar. `true`: ayar değişti
+    pub fn on_start(&mut self) -> bool {
+        let open = self.desktop_auto && self.mode != CaptureMode::Desktop;
+        if open {
+            self.mode = CaptureMode::Desktop;
+        }
+        open
+    }
+
     /// Bu alanlar değişince kayıt motorunun yeniden başlaması gerekir.
     pub fn needs_restart(&self, o: &Self) -> bool {
         self.enabled != o.enabled
@@ -301,5 +313,20 @@ impl Config {
             || self.other_apps != o.other_apps
             || self.mic.enabled != o.mic.enabled
             || self.mic.device != o.mic.device
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_opens_only_when_asked() {
+        // Bu ayarları bilmeyen eski config.json
+        let mut c: Config = serde_json::from_str(r#"{"mode":"Game"}"#).unwrap();
+        assert!(!c.on_start() && c.mode == CaptureMode::Game);
+        c.desktop_auto = true;
+        assert!(c.on_start() && c.mode == CaptureMode::Desktop);
+        assert!(!c.on_start());
     }
 }

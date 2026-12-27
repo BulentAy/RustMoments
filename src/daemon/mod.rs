@@ -387,7 +387,7 @@ impl App {
         self.publish();
     }
 
-    /// "Ne yakalansın" ayarını kısayolla değiştirir.
+    /// "Masaüstünü kayıt al" ayarını kısayolla değiştirir.
     fn toggle_mode(&mut self) {
         let mut c = self.cfg.clone();
         let whole = c.mode == CaptureMode::Game;
@@ -748,14 +748,22 @@ pub fn run() -> Res<()> {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() });
         // Mesaj penceresi değil: TaskbarCreated / ENDSESSION yayınlarını almalı
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, &class, w!("RustMoment"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None).map_err(|e| e.to_string())?;
-        let cfg = Config::load();
+        let mut cfg = Config::load();
+        // Güncelleme sonrası yeniden başlama açılış sayılmaz; kullanıcının seçimi sürer
+        let opened = !std::env::args().any(|a| a == "--yeni") && cfg.on_start();
+        if opened {
+            if let Err(e) = cfg.save() {
+                log(&e);
+            }
+        }
         let mouse = crate::mouse::Worker::start(cfg.mouse.clone());
         let mut app = App {
             hwnd,
             cfg,
             engine: None, last: None,
             shared: Shared::open(),
-            status: Status::default(),
+            // Açık arayüz değişen modu yeniden okusun
+            status: Status { modes: opened as u32, ..Default::default() },
             toast: Toast::new(inst),
             error: String::new(),
             hotkey_error: String::new(),
