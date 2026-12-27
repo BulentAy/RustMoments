@@ -99,6 +99,53 @@ impl Default for MicConfig {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Light {
+    Off,
+    /// Üç bölgenin renkleri
+    Fixed,
+    Rainbow,
+}
+
+/// SteelSeries fare ayarları (mouse.rs)
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct MouseConfig {
+    /// Kapalıyken fareye hiçbir şey yazılmaz
+    pub on: bool,
+    /// DPI düğmesinin gezdiği kademeler (1-5)
+    pub dpi: Vec<u32>,
+    pub polling: u32,
+    pub light: Light,
+    /// Üst, orta, alt
+    pub colors: [[u8; 3]; 3],
+    /// Tıklayınca parlama
+    pub react: bool,
+    pub react_color: [u8; 3],
+}
+
+impl Default for MouseConfig {
+    fn default() -> Self {
+        Self { on: false, dpi: vec![800], polling: 1000, light: Light::Rainbow, colors: [[225, 29, 55]; 3], react: false, react_color: [255; 3] }
+    }
+}
+
+impl MouseConfig {
+    fn clamp(&mut self) {
+        use crate::mouse::*;
+        self.dpi.truncate(DPI_LEVELS);
+        for d in &mut self.dpi {
+            *d = (*d).clamp(DPI_MIN, DPI_MAX) / 100 * 100;
+        }
+        if self.dpi.is_empty() {
+            self.dpi = Self::default().dpi;
+        }
+        if !POLLING.contains(&self.polling) {
+            self.polling = 1000;
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Webhook {
     pub name: String,
@@ -139,6 +186,7 @@ pub struct Config {
     /// "Ses" kanalına müzik, tarayıcı vb. de girsin
     pub other_apps: bool,
     pub mic: MicConfig,
+    pub mouse: MouseConfig,
     pub games_added: Vec<String>,
     pub games_blocked: Vec<String>,
     pub webhooks: Vec<Webhook>,
@@ -183,6 +231,7 @@ impl Default for Config {
             chat_device: String::new(),
             other_apps: false,
             mic: MicConfig::default(),
+            mouse: MouseConfig::default(),
             games_added: vec![],
             games_blocked: vec![],
             webhooks: vec![],
@@ -221,6 +270,7 @@ impl Config {
         self.clip_seconds = self.clip_seconds.clamp(10, 600);
         self.fps = self.fps.clamp(24, 240);
         self.bitrate_mbps = self.bitrate_mbps.clamp(2, 150);
+        self.mouse.clamp();
         if self.clips_dir.trim().is_empty() {
             self.clips_dir = default_clips_dir().to_string_lossy().into_owned();
         }

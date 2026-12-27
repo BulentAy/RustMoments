@@ -1,5 +1,6 @@
 //! Geliştirici aracı: motoru arayüzsüz çalıştırır.
 //!   dev capture <saniye> [pencere başlığı]   → klip kaydeder, CPU/RAM ölçer
+//!   dev fare                                 → SteelSeries faresinin durumunu okur, bir şey yazmaz
 use rustmoment::config::{CaptureMode, Codec, Config};
 use rustmoment::engine::recorder::{Engine, Target};
 use rustmoment::util::*;
@@ -36,6 +37,12 @@ fn main() {
     }
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(|s| s.as_str()) {
+        Some("fare") => {
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                println!("{:?} ({} ms)", rustmoment::mouse::info(), t.elapsed().as_millis());
+            }
+        }
         // Oyun içi bildirimin kayma ve solma eğrisi (RUSTMOMENT_BACKGROUND=1 ile ekran dışında)
         Some("bildirim") => unsafe {
             let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();

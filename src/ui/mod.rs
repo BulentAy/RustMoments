@@ -6,6 +6,7 @@ mod editor;
 pub mod library;
 pub mod meta;
 pub mod montage;
+mod mouse;
 mod mic;
 mod painter;
 mod pages;

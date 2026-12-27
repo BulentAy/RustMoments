@@ -104,7 +104,7 @@ fn cover_name(c: &Cover) -> &'static str {
 }
 
 /// Hazır renkler ve renk seçici
-fn swatches(ui: &mut Ui, v: &mut [u8; 3]) {
+pub fn swatches(ui: &mut Ui, v: &mut [u8; 3]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         for c in [[255, 255, 255], [255, 214, 10], [255, 140, 50], [240, 60, 60], [60, 220, 130], [88, 101, 242], [20, 20, 20]] {

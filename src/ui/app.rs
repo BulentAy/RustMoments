@@ -32,6 +32,7 @@ pub enum Page {
     Capture,
     Mic,
     Games,
+    Mouse,
 }
 
 pub struct Job {
@@ -107,6 +108,9 @@ pub struct App {
     pub meters: [(String, Option<SpeakerMeter>); 2],
     pub mic: Option<MicTest>,
     pub procs: Vec<Proc>,
+    /// Fare sayfası açıkken süren durum sorgusu
+    pub mouse: Option<Receiver<crate::mouse::Info>>,
+    pub mouse_info: Option<crate::mouse::Info>,
     pub icons: super::appicon::AppIcons,
     pub binding: Option<u8>,
     picker: Option<(Pick, Receiver<Option<PathBuf>>)>,
@@ -137,6 +141,7 @@ impl App {
             Ok("capture") => Page::Capture,
             Ok("mic") => Page::Mic,
             Ok("games") => Page::Games,
+            Ok("mouse") => Page::Mouse,
             _ => Page::Clips,
         };
         Self {
@@ -178,6 +183,8 @@ impl App {
             meters: Default::default(),
             mic: None,
             procs: vec![],
+            mouse: None,
+            mouse_info: None,
             icons: Default::default(),
             binding: None,
             picker: None,
@@ -430,6 +437,9 @@ impl App {
         if self.page != Page::Mic || self.editor.is_some() || self.montage_open {
             self.mic = None;
         }
+        if self.page != Page::Mouse || self.editor.is_some() || self.montage_open {
+            (self.mouse, self.mouse_info) = (None, None);
+        }
         if let Some(mut e) = self.editor.take() {
             let exit = e.ui(ctx, self);
             if exit.is_some() {
@@ -462,6 +472,7 @@ impl App {
                 Page::Capture => self.capture_page(ui),
                 Page::Mic => self.mic_page(ui),
                 Page::Games => self.games_page(ui),
+                Page::Mouse => self.mouse_page(ui),
                 });
             });
         }
@@ -491,7 +502,7 @@ impl App {
         ui.painter().text(r.left_center() + vec2(52.0, 0.0), Align2::LEFT_CENTER, "RustMoment", FontId::new(17.0, semi()), TEXT);
         ui.add_space(16.0);
         ui.spacing_mut().item_spacing.y = 4.0;
-        let pages = [(Page::Clips, ic::CLIPS, "Klipler"), (Page::Capture, ic::CAPTURE, "Kayıt"), (Page::Mic, ic::VOLUME, "Ses"), (Page::Games, ic::GAME, "Oyunlar")];
+        let pages = [(Page::Clips, ic::CLIPS, "Klipler"), (Page::Capture, ic::CAPTURE, "Kayıt"), (Page::Mic, ic::VOLUME, "Ses"), (Page::Games, ic::GAME, "Oyunlar"), (Page::Mouse, ic::MOUSE, "Fare")];
         // Seçim zemini sayfadan sayfaya kayar
         let top = ui.cursor().min;
         let h = 46.0;

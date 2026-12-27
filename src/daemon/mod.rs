@@ -54,6 +54,7 @@ struct App {
     /// Bu andan (100 ns) öncesinin tepkileri bir klibe girdi
     covered: i64,
     play: Option<Play>,
+    mouse: crate::mouse::Worker,
     /// Bitmiş ama gösterilmeyi bekleyen oturum
     summary: Option<(Session, Instant)>,
 }
@@ -452,6 +453,9 @@ impl App {
         if old.hotkey_clip != self.cfg.hotkey_clip || old.hotkey_record != self.cfg.hotkey_record || old.hotkey_mode != self.cfg.hotkey_mode {
             self.register_hotkeys();
         }
+        if old.mouse != self.cfg.mouse {
+            self.mouse.set(&self.cfg.mouse);
+        }
         if old.autostart != self.cfg.autostart {
             set_autostart(self.cfg.autostart);
         }
@@ -744,9 +748,11 @@ pub fn run() -> Res<()> {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: PCWSTR(class.as_ptr()), ..Default::default() });
         // Mesaj penceresi değil: TaskbarCreated / ENDSESSION yayınlarını almalı
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, &class, w!("RustMoment"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None).map_err(|e| e.to_string())?;
+        let cfg = Config::load();
+        let mouse = crate::mouse::Worker::start(cfg.mouse.clone());
         let mut app = App {
             hwnd,
-            cfg: Config::load(),
+            cfg,
             engine: None, last: None,
             shared: Shared::open(),
             status: Status::default(),
@@ -761,6 +767,7 @@ pub fn run() -> Res<()> {
             leaving: false,
             covered: 0,
             play: None,
+            mouse,
             summary: None,
         };
         if let Some(sh) = &app.shared {

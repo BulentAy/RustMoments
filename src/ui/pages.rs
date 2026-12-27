@@ -77,7 +77,7 @@ fn middle_scroll<R>(ui: &Ui, out: &mut scroll_area::ScrollAreaOutput<R>) {
     }
 }
 
-fn scroll<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scroll<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {

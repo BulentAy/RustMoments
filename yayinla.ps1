@@ -3,7 +3,7 @@
 param([string]$Notlar = '')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-$repo = 'LeBlach/RustMoment'
+$repo = 'BulentAy/RustMoments'
 $v = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if (!$v) { throw 'Cargo.toml içinde sürüm bulunamadı' }
 if (git status --porcelain) { throw 'Önce değişiklikleri commit et' }

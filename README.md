@@ -2,6 +2,8 @@
 
 Windows için hafif bir oyun klibi programı. Sen oynarken son saniyeleri hazırda tutar. Güzel bir an yaşayınca bir tuşa basarsın, o an klip olur. Sonra klibi kesip düzenler, Discord'da paylaşırsın.
 
+Bu depo, SteelSeries fare ayarları eklenmiş bir forktur; aşağıdaki indirme bağlantıları fare ayarı olmayan [asıl sürüme](https://github.com/LeBlach/RustMoments) gider.
+
 Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, oyun yokken yakalama tamamen durur.
 
 **[İndir: RustMoment-Setup.exe](https://github.com/LeBlach/RustMoment/releases/latest/download/RustMoment-Setup.exe)**
@@ -19,6 +21,7 @@ Rust ile yazıldı. Görüntüyü ekran kartının video kodlayıcısı işler, 
 - **Klipleri düzenli tutar.** Oyuna göre süzme, arama, favoriler. Kesilen klipler ve son izlenen klip listede belli olur.
 - **Mikrofonu temizler.** Gürültü azaltma ve ses ayarları içinde gelir.
 - **SteelSeries kliplerini aktarır.** SteelSeries Moments'taki klipler oyunları, tarihleri, kırpmaları ve ses ayarlarıyla gelir. Asılları olduğu gibi kalır.
+- **SteelSeries faresini ayarlar.** Aerox 3 Wireless için DPI kademeleri, polling hızı ve ışık. SteelSeries GG gerekmez.
 - **Kendini günceller.** Yeni sürümler arka planda iner.
 
 ## Kurulum
@@ -34,6 +37,12 @@ Kayıt servisi arka planda, saatin yanındaki simgede çalışır. Pencereyi kap
 ## SteelSeries kliplerini aktarma
 
 Kayıt ayarları > Genel > **Klipleri aktar** > **SteelSeries GG**. Aynı diskteki klipler ek yer kaplamaz, başka diskteyse kopyalanır. Yeniden çalıştırırsan yalnızca yeni klipler gelir. Klibe SteelSeries'te eklenmiş yazılar aktarılmaz.
+
+## Fare ayarları
+
+**Fare** sayfasından açılır; 2.4 GHz alıcı ya da kabloyla çalışır, Bluetooth'ta çalışmaz. DPI ve polling farenin hafızasında kalır. Sabit renkleri fare hatırlamaz; kayıt servisi fare açılınca yeniden gönderir. SteelSeries GG fareye kendi ayarlarını yazdığı için o açıkken buradakiler gönderilmez, kapanınca gönderilir.
+
+Protokol [rivalcfg](https://github.com/flozz/rivalcfg) projesinden alındı.
 
 ## Güncelleme
 

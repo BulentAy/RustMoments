@@ -13,7 +13,7 @@ use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HID
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const URL: &str = "https://github.com/LeBlach/RustMoment/releases/latest/download/";
+const URL: &str = "https://github.com/BulentAy/RustMoments/releases/latest/download/";
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// Sürümle birlikte yayımlanan `surum.json`
