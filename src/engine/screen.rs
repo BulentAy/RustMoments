@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn wide_copy_stays_automatic() {
         use crate::engine::recorder::{is_auto, AUTO, WIDE};
-        assert!(is_auto(&format!("X{AUTO}{WIDE}")) && is_auto(&format!("X{AUTO}{WIDE} (2)")) && is_auto(&format!("X{AUTO} (2)")));
+        assert!(is_auto(&format!("X{}{WIDE}", AUTO[0])) && is_auto(&format!("X{}{WIDE} (2)", AUTO[1])) && is_auto(&format!("X{} (2)", AUTO[0])));
         assert!(!is_auto(&format!("X{WIDE}")));
     }
 

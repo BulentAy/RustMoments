@@ -155,7 +155,7 @@ pub fn listen(r: &mut AudioReader, check: &dyn Fn() -> Res<()>) -> Res<Beats> {
         }
     }
     if at < 48000 * 5 {
-        return Err("Müzik çok kısa; en az 5 saniye olmalı".into());
+        return Err(tr!("Müzik çok kısa; en az 5 saniye olmalı", "The music is too short; it must be at least 5 seconds").into());
     }
     Ok(track(e))
 }
@@ -163,7 +163,7 @@ pub fn listen(r: &mut AudioReader, check: &dyn Fn() -> Res<()>) -> Res<Beats> {
 /// Klibin öne çıkan anları, en iyiden başlayarak. Ses patlamaları (silah, vuruş) aranır, duran
 /// ekranlar geriye düşer; klip an yaşandıktan sonra alındığı için sona yakın olanlar öne geçer.
 /// `true`: en iyisinin en az yarısı kadar hareketli.
-pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)], check: &dyn Fn() -> Res<()>) -> Res<(Vec<(f64, bool)>, f32)> {
+pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)], check: &dyn Fn() -> Res<()>) -> Res<(Vec<(f64, bool)>, f32, f32)> {
     const STEP: usize = 2400;
     let total: f64 = segs.iter().map(|s| s.1 - s.0).sum();
     let mut v: Vec<(usize, f64, f32, f32)> = vec![];
@@ -197,6 +197,8 @@ pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)],
         }
         base += s.1 - s.0;
     }
+    // En sert sekiz saniye
+    let punch = crack.windows(160.min(crack.len().max(1))).step_by(10).map(|w| w.iter().sum::<f32>() / w.len() as f32).fold(0.0, f32::max);
     let mut sorted: Vec<f32> = v.iter().map(|x| x.2).collect();
     sorted.sort_by(f32::total_cmp);
     let loud = sorted.get(sorted.len() * 19 / 20).copied().unwrap_or(0.0);
@@ -211,7 +213,7 @@ pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)],
         0.0
     };
     if loud < 1e-3 {
-        return Ok(([0.72, 0.4, 0.88, 0.2, 0.55].iter().map(|&f| (place(f), true)).collect(), loud));
+        return Ok(([0.72, 0.4, 0.88, 0.2, 0.55].iter().map(|&f| (place(f), true)).collect(), loud, punch));
     }
     let burst: Vec<f32> = (0..v.len()).map(|i| {
         let old = &crack[i.saturating_sub(4)..i];
@@ -260,9 +262,9 @@ pub fn moments(rd: &mut [AudioReader], segs: &[(f64, f64)], load: &[(f64, u32)],
         }
     }
     if out.is_empty() {
-        return Ok((vec![(place(0.7), true)], loud));
+        return Ok((vec![(place(0.7), true)], loud, punch));
     }
-    Ok((out.into_iter().map(|o| (o.1, o.2)).collect(), loud))
+    Ok((out.into_iter().map(|o| (o.1, o.2)).collect(), loud, punch))
 }
 
 pub struct Noise(pub u32);

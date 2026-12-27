@@ -1,3 +1,4 @@
+use crate::lang::Lang;
 use crate::util::{config_dir, default_clips_dir, Ctx, Res};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -26,7 +27,7 @@ pub struct Hotkey {
 impl Hotkey {
     pub fn label(&self) -> String {
         if self.vk == 0 {
-            return "Atanmadı".into();
+            return tr!("Atanmadı", "Not set").into();
         }
         let mut s = String::new();
         for (bit, n) in [(2, "Ctrl + "), (1, "Alt + "), (4, "Shift + "), (8, "Win + ")] {
@@ -50,11 +51,11 @@ pub fn vk_name(vk: u32) -> String {
         0x21 => "Page Up".into(),
         0x22 => "Page Down".into(),
         0x20 => "Space".into(),
-        0x25 => "Sol".into(),
-        0x26 => "Yukarı".into(),
-        0x27 => "Sağ".into(),
-        0x28 => "Aşağı".into(),
-        _ => format!("Tuş 0x{vk:02X}"),
+        0x25 => tr!("Sol", "Left").into(),
+        0x26 => tr!("Yukarı", "Up").into(),
+        0x27 => tr!("Sağ", "Right").into(),
+        0x28 => tr!("Aşağı", "Down").into(),
+        _ => trf!("Tuş 0x{vk:02X}", "Key 0x{vk:02X}"),
     }
 }
 
@@ -156,10 +157,15 @@ pub struct Webhook {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Config {
+    /// İlk kurulumda İngilizce; dil seçeneği yokken yazılmış ayarlar Türkçe kalır
+    #[serde(default = "before_lang")]
+    pub lang: Lang,
     pub enabled: bool,
     pub mode: CaptureMode,
     /// Program her açıldığında masaüstü kaydı açık gelsin, duraklatılmışsa da sürsün
     pub desktop_auto: bool,
+    /// Tüm ekran kaydında kullanılan monitör (`monitors::Monitor::id`); boşsa ana monitör
+    pub monitor: String,
     pub clip_seconds: u32,
     pub fps: u32,
     /// 0 = kaynak çözünürlüğü
@@ -200,22 +206,30 @@ pub struct Config {
     pub discord_limit_mb: u32,
     /// Klip izlerken ses düzeyi; dosyayı etkilemez
     pub preview_volume: f32,
-    /// Bağırınca, gülünce ya da sohbet coşunca kendiliğinden klip al
+    /// Gülünce, bağırınca kendiliğinden klip al
     pub auto_clip: bool,
     /// 0 az, 1 orta, 2 çok
     pub auto_level: u8,
+    /// Tepkisi sayılan: 0 ikisi, 1 yalnızca mikrofon, 2 yalnızca sohbet
+    pub auto_from: u8,
     /// Oyun kapanınca o oturumun klipleri gösterilsin
     pub summary: bool,
     /// Yeni sürümleri GitHub'dan kendiliğinden al
     pub auto_update: bool,
 }
 
+fn before_lang() -> Lang {
+    Lang::Tr
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
+            lang: Lang::En,
             enabled: true,
             mode: CaptureMode::Game,
             desktop_auto: false,
+            monitor: String::new(),
             clip_seconds: 30,
             fps: 60,
             height: 0,
@@ -248,6 +262,7 @@ impl Default for Config {
             preview_volume: 1.0,
             auto_clip: false,
             auto_level: 1,
+            auto_from: 0,
             summary: true,
             auto_update: true,
         }
@@ -259,9 +274,20 @@ impl Config {
         config_dir().join("config.json")
     }
 
+    /// Ayarları okur ve programın dilini ona göre seçer.
     pub fn load() -> Self {
+        let c = Self::read();
+        crate::lang::set(c.lang);
+        c
+    }
+
+    fn read() -> Self {
         let path = Self::path();
-        let Ok(text) = std::fs::read_to_string(&path) else { return Self::default() };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            // Eski sürümün henüz taşınmamış klasörü
+            let old = path.parent().is_some_and(|d| d.ends_with(crate::util::OLD_NAME));
+            return Self { lang: if old { Lang::Tr } else { Lang::En }, ..Self::default() };
+        };
         match serde_json::from_str::<Self>(&text) {
             Ok(mut c) => {
                 c.clamp();
@@ -289,8 +315,8 @@ impl Config {
         let path = Self::path();
         // Servis ve arayüz aynı anda kaydedebilir
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).ctx("config")?).ctx("config yazılamadı")?;
-        std::fs::rename(&tmp, &path).ctx("config yazılamadı")
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).ctx("config")?).ctx(tr!("config yazılamadı", "could not save the settings"))?;
+        std::fs::rename(&tmp, &path).ctx(tr!("config yazılamadı", "could not save the settings"))
     }
 
     /// Program açılırken: masaüstü kaydı kendiliğinden açılacaksa açar. `true`: ayar değişti

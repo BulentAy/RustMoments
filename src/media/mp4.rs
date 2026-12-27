@@ -68,7 +68,7 @@ impl B {
 impl Muxer {
     /// `expected_samples`: üstbilgi için dosya başında ayrılacak yerin tahmini (0 = sona yaz).
     pub fn create(path: &Path, tracks: Vec<TrackDesc>, expected_samples: usize) -> Res<Self> {
-        let f = File::create(path).ctx("dosya oluşturulamadı")?;
+        let f = File::create(path).ctx(tr!("dosya oluşturulamadı", "could not create the file"))?;
         let reserve = if expected_samples == 0 { 0 } else { (expected_samples * 20 + 8192) as u32 };
         let mut m = Self {
             f: BufWriter::with_capacity(256 * 1024, f),
@@ -95,7 +95,7 @@ impl Muxer {
     }
 
     fn put(&mut self, d: &[u8]) -> Res<()> {
-        self.f.write_all(d).ctx("yazma hatası")?;
+        self.f.write_all(d).ctx(tr!("yazma hatası", "write error"))?;
         self.pos += d.len() as u64;
         Ok(())
     }
@@ -153,23 +153,23 @@ impl Muxer {
 
     pub fn finish(mut self) -> Res<PathBuf> {
         if self.tracks[0].sizes.is_empty() {
-            return Err("kaydedilecek kare yok".into());
+            return Err(tr!("kaydedilecek kare yok", "no frames to save").into());
         }
         let mdat = RESERVE_AT + self.reserve as u64;
         let end = self.pos;
         let moov = self.moov();
         let f = &mut self.f;
         if (moov.len() + 8) as u32 <= self.reserve {
-            f.seek(SeekFrom::Start(RESERVE_AT)).ctx("yazma hatası")?;
-            f.write_all(&moov).ctx("yazma hatası")?;
-            f.write_all(&(self.reserve - moov.len() as u32).to_be_bytes()).ctx("yazma hatası")?;
-            f.write_all(b"free").ctx("yazma hatası")?;
+            f.seek(SeekFrom::Start(RESERVE_AT)).ctx(tr!("yazma hatası", "write error"))?;
+            f.write_all(&moov).ctx(tr!("yazma hatası", "write error"))?;
+            f.write_all(&(self.reserve - moov.len() as u32).to_be_bytes()).ctx(tr!("yazma hatası", "write error"))?;
+            f.write_all(b"free").ctx(tr!("yazma hatası", "write error"))?;
         } else {
-            f.write_all(&moov).ctx("yazma hatası")?;
+            f.write_all(&moov).ctx(tr!("yazma hatası", "write error"))?;
         }
-        f.seek(SeekFrom::Start(mdat + 8)).ctx("yazma hatası")?;
-        f.write_all(&(end - mdat).to_be_bytes()).ctx("yazma hatası")?;
-        f.flush().ctx("yazma hatası")?;
+        f.seek(SeekFrom::Start(mdat + 8)).ctx(tr!("yazma hatası", "write error"))?;
+        f.write_all(&(end - mdat).to_be_bytes()).ctx(tr!("yazma hatası", "write error"))?;
+        f.flush().ctx(tr!("yazma hatası", "write error"))?;
         self.done = true;
         Ok(self.path.clone())
     }
@@ -363,13 +363,13 @@ pub fn probe(path: &Path) -> Res<Info> {
 }
 
 fn read_moov(path: &Path) -> Res<Vec<u8>> {
-    let mut f = File::open(path).ctx("açılamadı")?;
-    let len = f.metadata().ctx("açılamadı")?.len();
+    let mut f = File::open(path).ctx(tr!("açılamadı", "could not open"))?;
+    let len = f.metadata().ctx(tr!("açılamadı", "could not open"))?.len();
     let mut pos = 0u64;
     while pos + 8 <= len {
-        f.seek(SeekFrom::Start(pos)).ctx("okunamadı")?;
+        f.seek(SeekFrom::Start(pos)).ctx(tr!("okunamadı", "could not read"))?;
         let mut h = [0u8; 16];
-        let n = f.read(&mut h).ctx("okunamadı")?;
+        let n = f.read(&mut h).ctx(tr!("okunamadı", "could not read"))?;
         if n < 8 { break; }
         let mut size = u32::from_be_bytes(h[..4].try_into().unwrap()) as u64;
         let mut hl = 8;
@@ -381,15 +381,15 @@ fn read_moov(path: &Path) -> Res<Vec<u8>> {
         }
         if size < hl || size > len - pos { break; }
         if &h[4..8] == b"moov" {
-            if size > 64 << 20 { return Err("üstbilgi çok büyük".into()); }
-            f.seek(SeekFrom::Start(pos + hl)).ctx("okunamadı")?;
+            if size > 64 << 20 { return Err(tr!("üstbilgi çok büyük", "the header is too large").into()); }
+            f.seek(SeekFrom::Start(pos + hl)).ctx(tr!("okunamadı", "could not read"))?;
             let mut d = vec![0u8; (size - hl) as usize];
-            f.read_exact(&mut d).ctx("okunamadı")?;
+            f.read_exact(&mut d).ctx(tr!("okunamadı", "could not read"))?;
             return Ok(d);
         }
         pos += size;
     }
-    Err("geçerli bir MP4 değil".into())
+    Err(tr!("geçerli bir MP4 değil", "not a valid MP4").into())
 }
 
 fn boxes(d: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -435,6 +435,14 @@ pub fn video_load(path: &Path) -> Vec<(f64, u32)> {
     t.and_then(|t| read(t.1)).unwrap_or_default()
 }
 
+/// Görüntünün dosyada atlanan başı (sn). Başka programların B kareli ya da kopyalanarak kesilmiş videolarında olur.
+pub fn video_skip(path: &Path) -> f64 {
+    let Ok(d) = read_moov(path) else { return 0.0 };
+    let t = boxes(&d).find(|b| b.0 == b"trak" && find(b.1, &[b"mdia", b"hdlr"]).is_some_and(|h| h.get(8..12) == Some(b"vide")));
+    let Some((t, h)) = t.and_then(|t| Some((t.1, find(t.1, &[b"mdia", b"mdhd"])?))) else { return 0.0 };
+    edits(&d, t).1 as f64 / be32(h, if h.first() == Some(&1) { 20 } else { 12 }).max(1) as f64
+}
+
 /// Bir AAC kanalının dosyadaki paketleri
 pub struct AacTrack {
     pub rate: u32,
@@ -443,6 +451,29 @@ pub struct AacTrack {
     pub asc: Vec<u8>,
     /// (konum, boy, saniye)
     pub samples: Vec<(u64, u32, f64)>,
+}
+
+/// Kanalın düzenleme listesi: baştaki boşluk (sn) ve atlanan pay (kanalın zaman biriminde)
+fn edits(moov: &[u8], t: &[u8]) -> (f64, i64) {
+    let (mut gap, mut skip) = (0f64, 0i64);
+    if let (Some(e), Some(h)) = (find(t, &[b"edts", b"elst"]), find(moov, &[b"mvhd"])) {
+        let ms = be32(h, if h.first() == Some(&1) { 20 } else { 12 }).max(1) as f64;
+        let v1 = e.first() == Some(&1);
+        for i in 0..be32(e, 4) as usize {
+            let a = 8 + i * if v1 { 20 } else { 12 };
+            let (dur, at) = if v1 {
+                ((be32(e, a) as u64) << 32 | be32(e, a + 4) as u64, ((be32(e, a + 8) as u64) << 32 | be32(e, a + 12) as u64) as i64)
+            } else {
+                (be32(e, a) as u64, be32(e, a + 4) as i32 as i64)
+            };
+            if at >= 0 {
+                skip = at;
+                break;
+            }
+            gap += dur as f64 / ms;
+        }
+    }
+    (gap, skip)
 }
 
 /// Dosyadaki `n`. ses kanalı; AAC değilse ya da tablo beklenmedikse `None`.
@@ -480,25 +511,7 @@ fn parse_aac(moov: &[u8], t: &[u8]) -> Option<AacTrack> {
     };
     let mdhd = find(t, &[b"mdia", b"mdhd"])?;
     let scale = be32(mdhd, if mdhd.first() == Some(&1) { 20 } else { 12 }).max(1) as f64;
-    // Düzenleme listesi: baştaki boşluk ve atlanan kodlayıcı payı
-    let (mut gap, mut skip) = (0f64, 0i64);
-    if let (Some(e), Some(h)) = (find(t, &[b"edts", b"elst"]), find(moov, &[b"mvhd"])) {
-        let ms = be32(h, if h.first() == Some(&1) { 20 } else { 12 }).max(1) as f64;
-        let v1 = e.first() == Some(&1);
-        for i in 0..be32(e, 4) as usize {
-            let a = 8 + i * if v1 { 20 } else { 12 };
-            let (dur, at) = if v1 {
-                ((be32(e, a) as u64) << 32 | be32(e, a + 4) as u64, ((be32(e, a + 8) as u64) << 32 | be32(e, a + 12) as u64) as i64)
-            } else {
-                (be32(e, a) as u64, be32(e, a + 4) as i32 as i64)
-            };
-            if at >= 0 {
-                skip = at;
-                break;
-            }
-            gap += dur as f64 / ms;
-        }
-    }
+    let (gap, skip) = edits(moov, t);
     let stsz = find(stbl, &[b"stsz"])?;
     let (fixed, count) = (be32(stsz, 4), be32(stsz, 8) as usize);
     if fixed == 0 && stsz.len() < 12 + count * 4 {
@@ -541,6 +554,19 @@ fn parse_aac(moov: &[u8], t: &[u8]) -> Option<AacTrack> {
     Some(AacTrack { rate: be32(mp4a, 24) >> 16, channels: be32(mp4a, 16) >> 16, asc, samples })
 }
 
+/// En sık aralıklı çeyrekteki karelerin hızı
+fn moving_fps(mdhd: &[u8], stts: &[u8]) -> Option<f32> {
+    let scale = be32(mdhd, if mdhd.first() == Some(&1) { 20 } else { 12 });
+    let mut v: Vec<(u32, u32)> = (0..be32(stts, 4) as usize).take_while(|i| 16 + i * 8 <= stts.len()).map(|i| (be32(stts, 12 + i * 8), be32(stts, 8 + i * 8))).filter(|x| x.0 > 0).collect();
+    v.sort_unstable();
+    let mut left = v.iter().map(|x| x.1 as u64).sum::<u64>() / 4;
+    v.iter().find(|x| {
+        let hit = left < x.1 as u64;
+        left = left.saturating_sub(x.1 as u64);
+        hit
+    }).map(|x| scale as f32 / x.0 as f32)
+}
+
 fn parse_moov(d: &[u8]) -> Info {
     let mut i = Info::default();
     if let Some(m) = find(d, &[b"mvhd"]) {
@@ -556,6 +582,12 @@ fn parse_moov(d: &[u8]) -> Info {
             }
             let n = find(t, &[b"mdia", b"minf", b"stbl", b"stsz"]).map(|s| be32(s, 8)).unwrap_or(0);
             i.fps = (n as f64 / i.duration.max(0.001)) as f32;
+            // Duran bölümlerde kareler seyrek yazılır; ortalama yanıltır, hareketli bölümün hızı geçerlidir
+            if let Some(f) = find(t, &[b"mdia", b"mdhd"]).zip(find(t, &[b"mdia", b"minf", b"stbl", b"stts"])).and_then(|(h, s)| moving_fps(h, s)) {
+                if i.fps < f * 0.9 {
+                    i.fps = f;
+                }
+            }
         } else if &h[8..12] == b"soun" {
             let n = String::from_utf8_lossy(&h[24..]).trim_matches('\0').to_string();
             // SteelSeries Moments kliplerinin kanal adları

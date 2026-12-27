@@ -63,7 +63,7 @@ fn one(p: PathBuf, game: &str) -> Option<Clip> {
         auto: is_auto(&name),
         narrow: crate::engine::screen::is_narrow(i.width, i.height),
         name,
-        game: game.into(),
+        game: crate::lang::folder(game).into(),
         dur: i.duration,
         size: m.len(),
         time: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
@@ -82,7 +82,7 @@ pub fn scan(dir: &Path) -> Vec<Clip> {
                 add(f.path(), &g);
             }
         } else {
-            add(p, "Diğer");
+            add(p, tr!("Diğer", "Other"));
         }
     }
     v.sort_by(|a, b| b.time.cmp(&a.time));

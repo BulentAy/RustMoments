@@ -1,7 +1,11 @@
+pub mod best;
 pub mod decode;
 pub mod export;
+pub mod gaps;
 pub mod image;
 pub mod montage;
 pub mod mp4;
+pub mod sfx;
 pub mod text;
+pub mod voice;
 pub mod rhythm;

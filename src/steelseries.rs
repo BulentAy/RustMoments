@@ -123,13 +123,13 @@ fn rows(db: &Path) -> Res<Vec<Row>> {
     // Açık olabilecek veritabanına dokunmamak için kopyası okunur
     let tmp = cache_dir().join(format!("moments-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).ctx("geçici klasör")?;
+    std::fs::create_dir_all(&tmp).ctx(tr!("geçici klasör", "temporary folder"))?;
     let copy = tmp.join("database.db");
     let r = (|| {
-        std::fs::copy(db, &copy).ctx("SteelSeries veritabanı okunamadı")?;
+        std::fs::copy(db, &copy).ctx(tr!("SteelSeries veritabanı okunamadı", "could not read the SteelSeries database"))?;
         let wal = |p: &Path| PathBuf::from(format!("{}-wal", p.display()));
         if wal(db).is_file() {
-            std::fs::copy(wal(db), wal(&copy)).ctx("SteelSeries veritabanı okunamadı")?;
+            std::fs::copy(wal(db), wal(&copy)).ctx(tr!("SteelSeries veritabanı okunamadı", "could not read the SteelSeries database"))?;
         }
         query(&copy)
     })();
@@ -138,7 +138,7 @@ fn rows(db: &Path) -> Res<Vec<Row>> {
 }
 
 fn query(db: &Path) -> Res<Vec<Row>> {
-    let file = CString::new(db.to_string_lossy().as_bytes()).ctx("yol")?;
+    let file = CString::new(db.to_string_lossy().as_bytes()).ctx(tr!("yol", "path"))?;
     let sql = c"select path, name, description, recording_timestamp, last_game_name, audio_tracks_props, tags, clip_start_point, clip_end_point, full_length from moments_clips where is_deleted = 0";
     let mut out = vec![];
     unsafe {
@@ -160,7 +160,7 @@ fn query(db: &Path) -> Res<Vec<Row>> {
         }
         sqlite3_finalize(st);
         sqlite3_close(h);
-        if ok { Ok(out) } else { Err("SteelSeries veritabanı tanınmadı".into()) }
+        if ok { Ok(out) } else { Err(tr!("SteelSeries veritabanı tanınmadı", "the SteelSeries database was not recognized").into()) }
     }
 }
 
@@ -171,8 +171,8 @@ fn item(r: &Row) -> Option<Item> {
     let file = src.file_stem()?.to_string_lossy().into_owned();
     let parts = split_name(&file);
     let game = match game.as_str() {
-        "moments.desktopModeGameName" => "Masaüstü".into(),
-        "" => parts.map_or("Diğer".into(), |p| sanitize(&p.0.replace('-', " "))),
+        "moments.desktopModeGameName" => tr!("Masaüstü", "Desktop").into(),
+        "" => parts.map_or(tr!("Diğer", "Other").into(), |p| sanitize(&p.0.replace('-', " "))),
         g => sanitize(g),
     };
     let auto = name.strip_prefix("Auto-clip: ");
@@ -198,9 +198,9 @@ fn item(r: &Row) -> Option<Item> {
         fav: serde_json::from_str::<Vec<serde_json::Value>>(tags).is_ok_and(|v| !v.is_empty()),
         desc: match auto {
             _ if !desc.trim().is_empty() => desc.clone(),
-            Some("Multi-kill") => "Çoklu leş".into(),
-            Some("Kill with low health") => "Az canla leş".into(),
-            Some("Reaction clipping") => "Tepki".into(),
+            Some("Multi-kill") => tr!("Çoklu leş", "Multi-kill").into(),
+            Some("Kill with low health") => tr!("Az canla leş", "Low health kill").into(),
+            Some("Reaction clipping") => tr!("Tepki", "Reaction").into(),
             Some(x) => x.into(),
             None => String::new(),
         },
@@ -264,9 +264,9 @@ fn find_in(db: &Path, dir: &Path, clips: &Path) -> Res<Found> {
         }
     }
     if items.is_empty() {
-        return Err(err.unwrap_or_else(|| "SteelSeries Moments klibi bulunamadı".into()));
+        return Err(err.unwrap_or_else(|| tr!("SteelSeries Moments klibi bulunamadı", "No SteelSeries Moments clips found").into()));
     }
-    std::fs::create_dir_all(clips).ctx("klip klasörü")?;
+    std::fs::create_dir_all(clips).ctx(tr!("klip klasörü", "clip folder"))?;
     let have: HashSet<_> = videos(clips).chain(std::fs::read_dir(clips).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).flat_map(|e| videos(&e.path()))).filter_map(|p| file_id(&p)).collect();
     let all = items.len();
     items.retain(|i| {
@@ -284,20 +284,20 @@ fn copy_file(src: &Path, dst: &Path, pr: &Progress, done: u64, total: u64) -> Re
     // Yarım kalan kopya klip gibi görünmesin
     let tmp = dst.with_extension("aktariliyor");
     let r = (|| {
-        let (mut a, mut b) = (std::fs::File::open(src).ctx("klip açılamadı")?, std::fs::File::create(&tmp).ctx("klip yazılamadı")?);
+        let (mut a, mut b) = (std::fs::File::open(src).ctx(tr!("klip açılamadı", "could not open the clip"))?, std::fs::File::create(&tmp).ctx(tr!("klip yazılamadı", "could not write the clip"))?);
         let (mut buf, mut n) = (vec![0u8; 1 << 20], 0);
         loop {
             pr.check()?;
-            let k = a.read(&mut buf).ctx("klip okunamadı")?;
+            let k = a.read(&mut buf).ctx(tr!("klip okunamadı", "could not read the clip"))?;
             if k == 0 {
                 break;
             }
-            b.write_all(&buf[..k]).ctx("klip yazılamadı")?;
+            b.write_all(&buf[..k]).ctx(tr!("klip yazılamadı", "could not write the clip"))?;
             n += k as u64;
             pr.set((done + n) as f64 / total.max(1) as f64);
         }
         drop(b);
-        std::fs::rename(&tmp, dst).ctx("klip yazılamadı")
+        std::fs::rename(&tmp, dst).ctx(tr!("klip yazılamadı", "could not write the clip"))
     })();
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -315,9 +315,9 @@ pub fn import(f: Found, clips: &Path, pr: &Progress) -> Res<String> {
             break;
         }
         let dir = clips.join(&i.game);
-        let r = std::fs::create_dir_all(&dir).ctx("klasör").and_then(|_| {
+        let r = std::fs::create_dir_all(&dir).ctx(tr!("klasör", "folder")).and_then(|_| {
             let dst = unique_path(&dir, &i.stem, "mp4");
-            let r = if f.copy { copy_file(&i.src, &dst, pr, done, f.bytes) } else { std::fs::hard_link(&i.src, &dst).ctx("bağlantı") };
+            let r = if f.copy { copy_file(&i.src, &dst, pr, done, f.bytes) } else { std::fs::hard_link(&i.src, &dst).ctx(tr!("bağlantı", "connection")) };
             r.map(|_| dst)
         });
         done += i.size;
@@ -333,11 +333,11 @@ pub fn import(f: Found, clips: &Path, pr: &Progress) -> Res<String> {
         }
     }
     let n = meta.len();
-    std::fs::write(config_dir().join("aktar.json"), serde_json::to_vec(&meta).ctx("bilgiler")?).ctx("bilgiler yazılamadı")?;
+    std::fs::write(config_dir().join("aktar.json"), serde_json::to_vec(&meta).ctx(tr!("bilgiler", "clip information"))?).ctx(tr!("bilgiler yazılamadı", "could not write the clip information"))?;
     match (stop, failed) {
-        (Err(_), _) => Err(format!("Aktarma durduruldu; {n} klip geldi")),
-        (_, 0) => Ok(format!("{n} klip aktarıldı ({})", fmt_size(done))),
-        _ => Err(format!("{n} klip aktarıldı, {failed} klip aktarılamadı")),
+        (Err(_), _) => Err(trf!("Aktarma durduruldu; {n} klip geldi", "Import stopped; clips imported: {n}")),
+        (_, 0) => Ok(trf!("{n} klip aktarıldı ({})", "Clips imported: {n} ({})", fmt_size(done))),
+        _ => Err(trf!("{n} klip aktarıldı, {failed} klip aktarılamadı", "Clips imported: {n}, failed: {failed}")),
     }
 }
 
@@ -393,7 +393,7 @@ mod tests {
         let v = get("VALORANT");
         assert_eq!((v.stem.as_str(), v.meta.trim, v.meta.time), ("VALORANT 2026-12-26 03-48-39", Some((10.0, 20.0)), Some(1752962175)));
         assert_eq!(v.meta.gain, BTreeMap::from([("Ses".to_string(), 1.5), ("Mikrofon".to_string(), 0.0)]));
-        let d = get("Masaüstü");
+        let d = get("Desktop");
         assert_eq!((d.stem.as_str(), d.meta.fav, d.meta.desc.as_str(), d.meta.trim), ("Efsane an", true, "not", None));
         assert!(get("PEAK").meta.time.is_some());
         for i in &f.items {

@@ -50,7 +50,7 @@ impl Session {
     /// `1 sa 24 dk`
     pub fn length(&self) -> String {
         let m = Duration::from_secs(self.end.saturating_sub(self.start)).as_secs().div_ceil(60);
-        if m >= 60 { format!("{} sa {} dk", m / 60, m % 60) } else { format!("{m} dk") }
+        if m >= 60 { trf!("{} sa {} dk", "{} h {} min", m / 60, m % 60) } else { trf!("{m} dk", "{m} min") }
     }
 }
 
@@ -60,6 +60,6 @@ mod tests {
     #[test]
     fn session_length_reads_well() {
         let s = |n: u64| Session { game: String::new(), start: 100, end: 100 + n, clips: vec![] }.length();
-        assert_eq!([s(20), s(3600), s(5040)], ["1 dk", "1 sa 0 dk", "1 sa 24 dk"]);
+        assert_eq!([s(20), s(3600), s(5040)], ["1 min", "1 h 0 min", "1 h 24 min"]);
     }
 }

@@ -1,20 +1,20 @@
 [package]
-name = "rustmoment"
-version = "0.7.0"
+name = "rustmoments"
+version = "0.7.2"
 edition = "2021"
-default-run = "RustMoment"
+default-run = "RustMoments"
 description = "Düşük CPU/RAM kullanan oyun klip kaydedici"
 
 [lib]
-name = "rustmoment"
+name = "rustmoments"
 path = "src/lib.rs"
 
 [[bin]]
-name = "RustMoment"
+name = "RustMoments"
 path = "src/main.rs"
 
 [[bin]]
-name = "RustMoment-Setup"
+name = "RustMoments-Setup"
 path = "src/setup.rs"
 required-features = ["setup"]
 

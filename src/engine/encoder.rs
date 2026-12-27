@@ -28,19 +28,6 @@ fn var_u32(v: u32) -> VARIANT {
         },
     }
 }
-fn var_bool(v: bool) -> VARIANT {
-    VARIANT {
-        Anonymous: VARIANT_0 {
-            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
-                vt: VT_BOOL,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: VARIANT_0_0_0 { boolVal: if v { windows::Win32::Foundation::VARIANT_TRUE } else { windows::Win32::Foundation::VARIANT_FALSE } },
-            }),
-        },
-    }
-}
 
 pub fn pack(a: u32, b: u32) -> u64 {
     (a as u64) << 32 | b as u64
@@ -100,7 +87,7 @@ fn find_hw(codec: Codec, luid: LUID) -> Res<(IMFActivate, String)> {
         let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut n = 0;
         MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, Some(&input), Some(&output), &attrs, &mut list, &mut n)
-            .ctx("encoder listesi")?;
+            .ctx(tr!("encoder listesi", "encoder list"))?;
         let mut found = None;
         for i in 0..n as usize {
             let a = (*list.add(i)).take();
@@ -111,7 +98,7 @@ fn find_hw(codec: Codec, luid: LUID) -> Res<(IMFActivate, String)> {
         if !list.is_null() {
             CoTaskMemFree(Some(list as _));
         }
-        let a = found.ok_or("Bu ekran kartında uygun donanım encoder'ı bulunamadı (sürücüyü güncelleyin)")?;
+        let a = found.ok_or(tr!("Bu ekran kartında uygun donanım encoder'ı bulunamadı (sürücüyü güncelleyin)", "No suitable hardware encoder found on this graphics card (update the driver)"))?;
         let mut buf = [0u16; 128];
         let _ = a.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, None);
         Ok((a, from_wide(&buf)))
@@ -123,16 +110,15 @@ impl VideoEncoder {
         mf_startup();
         unsafe {
             let (act, name) = find_hw(c.codec, gpu.luid)?;
-            let mft: IMFTransform = act.ActivateObject().ctx("encoder açılamadı")?;
-            let at = mft.GetAttributes().ctx("encoder öznitelikleri")?;
+            let mft: IMFTransform = act.ActivateObject().ctx(tr!("encoder açılamadı", "could not open the encoder"))?;
+            let at = mft.GetAttributes().ctx(tr!("encoder öznitelikleri", "encoder attributes"))?;
             let _ = at.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
-            let _ = at.SetUINT32(&MF_LOW_LATENCY, 1);
 
             let (mut token, mut mgr) = (0, None);
-            MFCreateDXGIDeviceManager(&mut token, &mut mgr).ctx("DXGI yöneticisi")?;
+            MFCreateDXGIDeviceManager(&mut token, &mut mgr).ctx(tr!("DXGI yöneticisi", "DXGI manager"))?;
             let mgr = mgr.unwrap();
-            mgr.ResetDevice(&gpu.dev, token).ctx("DXGI yöneticisi")?;
-            mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize).ctx("encoder D3D11 bağlanamadı")?;
+            mgr.ResetDevice(&gpu.dev, token).ctx(tr!("DXGI yöneticisi", "DXGI manager"))?;
+            mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize).ctx(tr!("encoder D3D11 bağlanamadı", "could not connect the encoder to D3D11"))?;
 
             let (mut iid, mut oid) = ([0u32; 1], [0u32; 1]);
             if let Err(e) = mft.GetStreamIDs(&mut iid, &mut oid) {
@@ -157,49 +143,48 @@ impl VideoEncoder {
                 // Piksel başına az bit düşen dışa aktarmalarda kalite öncelikli kalır.
                 let rich = c.bitrate as f64 / (c.width as f64 * c.height as f64 * c.fps as f64) > 0.14;
                 if !c.offline || rich {
-                    set(&CODECAPI_AVEncCommonQualityVsSpeed, var_u32(33), "hız");
+                    set(&CODECAPI_AVEncCommonQualityVsSpeed, var_u32(33), tr!("hız", "speed"));
                 }
-                if !c.offline {
-                    set(&CODECAPI_AVLowLatencyMode, var_bool(true), "düşük gecikme");
-                }
+                // Düşük gecikme kipi bilerek açılmaz: AMD o kipte aynı anda tek kare alıyor, oyun kartı
+                // doldurunca karelerin yarısı atlanıyordu. Çıkan görüntü iki kipte bit bit aynı.
             }
 
-            let ot = MFCreateMediaType().ctx("tür")?;
-            ot.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx("tür")?;
-            ot.SetGUID(&MF_MT_SUBTYPE, if c.codec == Codec::H264 { &MFVideoFormat_H264 } else { &MFVideoFormat_HEVC }).ctx("tür")?;
-            ot.SetUINT32(&MF_MT_AVG_BITRATE, c.bitrate).ctx("tür")?;
-            ot.SetUINT64(&MF_MT_FRAME_SIZE, pack(c.width, c.height)).ctx("tür")?;
-            ot.SetUINT64(&MF_MT_FRAME_RATE, pack(c.fps, 1)).ctx("tür")?;
-            ot.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).ctx("tür")?;
-            ot.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).ctx("tür")?;
+            let ot = MFCreateMediaType().ctx(tr!("tür", "type"))?;
+            ot.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx(tr!("tür", "type"))?;
+            ot.SetGUID(&MF_MT_SUBTYPE, if c.codec == Codec::H264 { &MFVideoFormat_H264 } else { &MFVideoFormat_HEVC }).ctx(tr!("tür", "type"))?;
+            ot.SetUINT32(&MF_MT_AVG_BITRATE, c.bitrate).ctx(tr!("tür", "type"))?;
+            ot.SetUINT64(&MF_MT_FRAME_SIZE, pack(c.width, c.height)).ctx(tr!("tür", "type"))?;
+            ot.SetUINT64(&MF_MT_FRAME_RATE, pack(c.fps, 1)).ctx(tr!("tür", "type"))?;
+            ot.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).ctx(tr!("tür", "type"))?;
+            ot.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).ctx(tr!("tür", "type"))?;
             let profile = if c.codec == Codec::H264 { eAVEncH264VProfile_High.0 } else { eAVEncH265VProfile_Main_420_8.0 };
-            ot.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32).ctx("tür")?;
+            ot.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32).ctx(tr!("tür", "type"))?;
             set_709(&ot)?;
-            mft.SetOutputType(oid[0], &ot, 0).ctx("encoder çıkış biçimi")?;
+            mft.SetOutputType(oid[0], &ot, 0).ctx(tr!("encoder çıkış biçimi", "encoder output format"))?;
 
-            let it = MFCreateMediaType().ctx("tür")?;
-            it.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx("tür")?;
-            it.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).ctx("tür")?;
-            it.SetUINT64(&MF_MT_FRAME_SIZE, pack(c.width, c.height)).ctx("tür")?;
-            it.SetUINT64(&MF_MT_FRAME_RATE, pack(c.fps, 1)).ctx("tür")?;
-            it.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).ctx("tür")?;
-            it.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).ctx("tür")?;
+            let it = MFCreateMediaType().ctx(tr!("tür", "type"))?;
+            it.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx(tr!("tür", "type"))?;
+            it.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).ctx(tr!("tür", "type"))?;
+            it.SetUINT64(&MF_MT_FRAME_SIZE, pack(c.width, c.height)).ctx(tr!("tür", "type"))?;
+            it.SetUINT64(&MF_MT_FRAME_RATE, pack(c.fps, 1)).ctx(tr!("tür", "type"))?;
+            it.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).ctx(tr!("tür", "type"))?;
+            it.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).ctx(tr!("tür", "type"))?;
             set_709(&it)?;
-            mft.SetInputType(iid[0], &it, 0).ctx("encoder giriş biçimi")?;
+            mft.SetInputType(iid[0], &it, 0).ctx(tr!("encoder giriş biçimi", "encoder input format"))?;
 
             // NV12 kare havuzu: encoder işini bitirince kareler kendiliğinden geri döner.
             let mut p = std::ptr::null_mut();
-            MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut p).ctx("kare havuzu")?;
+            MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut p).ctx(tr!("kare havuzu", "frame pool"))?;
             let alloc = IMFVideoSampleAllocatorEx::from_raw(p);
-            alloc.SetDirectXManager(&mgr).ctx("kare havuzu")?;
+            alloc.SetDirectXManager(&mgr).ctx(tr!("kare havuzu", "frame pool"))?;
             let mut pa = None;
-            MFCreateAttributes(&mut pa, 2).ctx("kare havuzu")?;
+            MFCreateAttributes(&mut pa, 2).ctx(tr!("kare havuzu", "frame pool"))?;
             let pa = pa.unwrap();
-            pa.SetUINT32(&MF_SA_D3D11_BINDFLAGS, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_VIDEO_ENCODER.0) as u32).ctx("kare havuzu")?;
-            pa.SetUINT32(&MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT.0 as u32).ctx("kare havuzu")?;
-            alloc.InitializeSampleAllocatorEx(3, if c.offline { 32 } else { 12 }, &pa, &it).ctx("kare havuzu")?;
+            pa.SetUINT32(&MF_SA_D3D11_BINDFLAGS, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_VIDEO_ENCODER.0) as u32).ctx(tr!("kare havuzu", "frame pool"))?;
+            pa.SetUINT32(&MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT.0 as u32).ctx(tr!("kare havuzu", "frame pool"))?;
+            alloc.InitializeSampleAllocatorEx(3, if c.offline { 32 } else { 12 }, &pa, &it).ctx(tr!("kare havuzu", "frame pool"))?;
 
-            let ev: IMFMediaEventGenerator = mft.cast().ctx("encoder asenkron değil")?;
+            let ev: IMFMediaEventGenerator = mft.cast().ctx(tr!("encoder asenkron değil", "the encoder is not asynchronous"))?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).ctx("encoder")?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).ctx("encoder")?;
             Ok(Self {
@@ -240,8 +225,8 @@ impl VideoEncoder {
 
     pub fn submit(&mut self, s: &IMFSample, pts: i64, dur: i64) -> Res<()> {
         unsafe {
-            s.SetSampleTime(pts).ctx("zaman")?;
-            s.SetSampleDuration(dur).ctx("süre")?;
+            s.SetSampleTime(pts).ctx(tr!("zaman", "time"))?;
+            s.SetSampleDuration(dur).ctx(tr!("süre", "duration"))?;
             self.mft.ProcessInput(self.in_id, s, 0).ctx("ProcessInput")?;
             self.need = self.need.saturating_sub(1);
             if self.sent.len() >= 256 {
@@ -258,12 +243,12 @@ impl VideoEncoder {
             let e = match self.ev.GetEvent(if wait { MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0) } else { MF_EVENT_FLAG_NO_WAIT }) {
                 Ok(e) => e,
                 Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
-                Err(e) => return Err(format!("encoder olayı: {e}")),
+                Err(e) => return Err(trf!("encoder olayı: {e}", "encoder event: {e}")),
             };
             if let Ok(st) = e.GetStatus() {
-                st.ok().ctx("encoder hatası")?;
+                st.ok().ctx(tr!("encoder hatası", "encoder error"))?;
             }
-            let t = MF_EVENT_TYPE(e.GetType().ctx("olay")? as i32);
+            let t = MF_EVENT_TYPE(e.GetType().ctx(tr!("olay", "event"))? as i32);
             if t == METransformNeedInput {
                 self.need += 1;
             } else if t == METransformHaveOutput {
@@ -297,8 +282,8 @@ impl VideoEncoder {
 
     pub fn finish(&mut self, out: &mut dyn FnMut(Packet, &[Vec<u8>])) -> Res<()> {
         unsafe {
-            self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0).ctx("bitiş")?;
-            self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).ctx("bitiş")?;
+            self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0).ctx(tr!("bitiş", "finish"))?;
+            self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).ctx(tr!("bitiş", "finish"))?;
         }
         while !self.drained {
             self.event(true, out)?;
@@ -314,8 +299,8 @@ impl VideoEncoder {
         drop(ManuallyDrop::take(&mut b[0].pEvents));
         if let Err(e) = r {
             if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                let t = self.mft.GetOutputAvailableType(self.out_id, 0).ctx("çıkış türü")?;
-                self.mft.SetOutputType(self.out_id, &t, 0).ctx("çıkış türü")?;
+                let t = self.mft.GetOutputAvailableType(self.out_id, 0).ctx(tr!("çıkış türü", "output type"))?;
+                self.mft.SetOutputType(self.out_id, &t, 0).ctx(tr!("çıkış türü", "output type"))?;
                 return Ok(());
             }
             return Err(format!("ProcessOutput: {e}"));
@@ -327,9 +312,9 @@ impl VideoEncoder {
             crate::util::log(&format!("{} kare zamanını kaydırıyor: {pts} yerine {got}", self.name));
         }
         let mut key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-        let buf = s.ConvertToContiguousBuffer().ctx("tampon")?;
+        let buf = s.ConvertToContiguousBuffer().ctx(tr!("tampon", "buffer"))?;
         let (mut p, mut len) = (std::ptr::null_mut(), 0);
-        buf.Lock(&mut p, None, Some(&mut len)).ctx("tampon")?;
+        buf.Lock(&mut p, None, Some(&mut len)).ctx(tr!("tampon", "buffer"))?;
         let raw = std::slice::from_raw_parts(p, len as usize);
         self.scratch.clear();
         let mut params: Vec<Vec<u8>> = vec![];
@@ -395,10 +380,10 @@ fn own_time(sent: &mut VecDeque<i64>, got: i64, dur: i64) -> i64 {
 
 fn set_709(t: &IMFMediaType) -> Res<()> {
     unsafe {
-        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32).ctx("renk")?;
-        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32).ctx("renk")?;
-        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32).ctx("renk")?;
-        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32).ctx("renk")
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32).ctx(tr!("renk", "color"))?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32).ctx(tr!("renk", "color"))?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32).ctx(tr!("renk", "color"))?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32).ctx(tr!("renk", "color"))
     }
 }
 

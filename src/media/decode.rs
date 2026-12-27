@@ -1,5 +1,5 @@
 //! Media Foundation Source Reader: GPU'da video, PCM ses çözme.
-use super::mp4::{aac_track, probe, AacTrack, Info};
+use super::mp4::{aac_track, probe, video_skip, AacTrack, Info};
 use crate::engine::aac::FRAME_100NS;
 use crate::engine::encoder::mf_startup;
 use crate::engine::gpu::Gpu;
@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -39,13 +40,15 @@ pub struct VideoReader {
     pub info: Info,
     /// Karelerin gerçek boyutu. Gerilmiş 4:3 oyunlarda dosyada yazan gösterim boyutundan dardır.
     coded: (u32, u32),
+    /// Dosyanın atlanan başı (sn); Windows bunu düşmeden verir, ses kanalları düşülmüştür
+    skip: f64,
 }
 unsafe impl Send for VideoReader {}
 
 fn seek(r: &IMFSourceReader, t: f64) -> Res<()> {
     unsafe {
         let _ = r.Flush(ALL);
-        r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from((t.max(0.0) * 1e7) as i64)).ctx("konumlama")
+        r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from((t.max(0.0) * 1e7) as i64)).ctx(tr!("konumlama", "seeking"))
     }
 }
 
@@ -53,9 +56,9 @@ fn read(r: &IMFSourceReader, stream: u32) -> Res<Option<(IMFSample, f64)>> {
     unsafe {
         loop {
             let (mut fl, mut ts, mut s) = (0u32, 0i64, None);
-            r.ReadSample(stream, 0, None, Some(&mut fl), Some(&mut ts), Some(&mut s)).ctx("çözme")?;
+            r.ReadSample(stream, 0, None, Some(&mut fl), Some(&mut ts), Some(&mut s)).ctx(tr!("çözme", "decoding"))?;
             if fl & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
-                return Err("dosya çözülemedi".into());
+                return Err(tr!("dosya çözülemedi", "could not decode the file").into());
             }
             if let Some(s) = s {
                 return Ok(Some((s, ts as f64 / 1e7)));
@@ -72,7 +75,7 @@ impl VideoReader {
         mf_startup();
         let info = probe(p)?;
         if info.width == 0 {
-            return Err("dosyada video yok".into());
+            return Err(tr!("dosyada video yok", "the file has no video").into());
         }
         unsafe {
             let (mut token, mut mgr) = (0, None);
@@ -80,20 +83,20 @@ impl VideoReader {
             let mgr = mgr.unwrap();
             mgr.ResetDevice(&gpu.dev, token).ctx("DXGI")?;
             let mut a = None;
-            MFCreateAttributes(&mut a, 3).ctx("okuyucu")?;
+            MFCreateAttributes(&mut a, 3).ctx(tr!("okuyucu", "reader"))?;
             let a = a.unwrap();
-            a.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &mgr).ctx("okuyucu")?;
-            a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).ctx("okuyucu")?;
-            let r = MFCreateSourceReaderFromURL(&HSTRING::from(p), &a).ctx("video açılamadı")?;
-            r.SetStreamSelection(ALL, false).ctx("okuyucu")?;
-            r.SetStreamSelection(VIDEO, true).ctx("okuyucu")?;
-            let t = MFCreateMediaType().ctx("okuyucu")?;
-            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx("okuyucu")?;
-            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).ctx("okuyucu")?;
-            r.SetCurrentMediaType(VIDEO, None, &t).ctx("video çözücü")?;
+            a.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &mgr).ctx(tr!("okuyucu", "reader"))?;
+            a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).ctx(tr!("okuyucu", "reader"))?;
+            let r = MFCreateSourceReaderFromURL(&HSTRING::from(p), &a).ctx(tr!("video açılamadı", "could not open the video"))?;
+            r.SetStreamSelection(ALL, false).ctx(tr!("okuyucu", "reader"))?;
+            r.SetStreamSelection(VIDEO, true).ctx(tr!("okuyucu", "reader"))?;
+            let t = MFCreateMediaType().ctx(tr!("okuyucu", "reader"))?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ctx(tr!("okuyucu", "reader"))?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).ctx(tr!("okuyucu", "reader"))?;
+            r.SetCurrentMediaType(VIDEO, None, &t).ctx(tr!("video çözücü", "video decoder"))?;
             let size = r.GetNativeMediaType(VIDEO, 0).and_then(|t| t.GetUINT64(&MF_MT_FRAME_SIZE)).unwrap_or(0);
             let coded = if size >> 32 > 0 && size as u32 > 0 { ((size >> 32) as u32, size as u32) } else { (info.width, info.height) };
-            Ok(Self { r, _mgr: mgr, info, coded })
+            Ok(Self { r, _mgr: mgr, info, coded, skip: video_skip(p) })
         }
     }
 
@@ -109,16 +112,22 @@ impl VideoReader {
 
     /// Önceki anahtar kareye konumlanır; istenen ana kadar `next` ile ilerlenir.
     pub fn seek(&mut self, t: f64) -> Res<()> {
-        seek(&self.r, t)
+        seek(&self.r, t + self.skip)
     }
 
     pub fn next(&mut self) -> Res<Option<Frame>> {
-        let Some((s, pts)) = read(&self.r, VIDEO)? else { return Ok(None) };
+        let (s, pts) = loop {
+            let Some((s, t)) = read(&self.r, VIDEO)? else { return Ok(None) };
+            // Atlanan baştaki kareler gösterilmez
+            if t - self.skip > -0.002 {
+                break (s, (t - self.skip).max(0.0));
+            }
+        };
         unsafe {
-            let b: IMFDXGIBuffer = s.GetBufferByIndex(0).ctx("kare")?.cast().ctx("kare GPU'da değil")?;
+            let b: IMFDXGIBuffer = s.GetBufferByIndex(0).ctx(tr!("kare", "frame"))?.cast().ctx(tr!("kare GPU'da değil", "the frame is not on the GPU"))?;
             let mut p = std::ptr::null_mut();
-            b.GetResource(&ID3D11Texture2D::IID, &mut p).ctx("kare")?;
-            Ok(Some(Frame { tex: ID3D11Texture2D::from_raw(p), sub: b.GetSubresourceIndex().ctx("kare")?, _s: s, pts }))
+            b.GetResource(&ID3D11Texture2D::IID, &mut p).ctx(tr!("kare", "frame"))?;
+            Ok(Some(Frame { tex: ID3D11Texture2D::from_raw(p), sub: b.GetSubresourceIndex().ctx(tr!("kare", "frame"))?, _s: s, pts }))
         }
     }
 }
@@ -136,7 +145,7 @@ struct AacDecoder {
 impl AacDecoder {
     fn new(p: &Path, t: AacTrack) -> Res<Self> {
         unsafe {
-            let mft: IMFTransform = CoCreateInstance(&CMSAACDecMFT, None, CLSCTX_INPROC_SERVER).ctx("AAC çözücü")?;
+            let mft: IMFTransform = CoCreateInstance(&CMSAACDecMFT, None, CLSCTX_INPROC_SERVER).ctx(tr!("AAC çözücü", "AAC decoder"))?;
             let i = MFCreateMediaType().ctx("AAC")?;
             i.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("AAC")?;
             i.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).ctx("AAC")?;
@@ -147,19 +156,19 @@ impl AacDecoder {
             let mut u = vec![0u8; 12];
             u.extend(&t.asc);
             i.SetBlob(&MF_MT_USER_DATA, &u).ctx("AAC")?;
-            mft.SetInputType(0, &i, 0).ctx("AAC giriş")?;
+            mft.SetInputType(0, &i, 0).ctx(tr!("AAC giriş", "AAC input"))?;
             let mut k = 0;
             let o = loop {
-                let o = mft.GetOutputAvailableType(0, k).ctx("AAC çıkış")?;
+                let o = mft.GetOutputAvailableType(0, k).ctx(tr!("AAC çıkış", "AAC output"))?;
                 if o.GetGUID(&MF_MT_SUBTYPE).is_ok_and(|g| g == MFAudioFormat_Float) && o.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) == Ok(2) {
                     break o;
                 }
                 k += 1;
             };
-            mft.SetOutputType(0, &o, 0).ctx("AAC çıkış")?;
+            mft.SetOutputType(0, &o, 0).ctx(tr!("AAC çıkış", "AAC output"))?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).ctx("AAC")?;
             let n = mft.GetOutputStreamInfo(0).ctx("AAC")?.cbSize.max(65536);
-            Ok(Self { f: std::fs::File::open(p).ctx("açılamadı")?, t, next: 0, mft, outb: MFCreateMemoryBuffer(n).ctx("AAC")? })
+            Ok(Self { f: std::fs::File::open(p).ctx(tr!("açılamadı", "could not open"))?, t, next: 0, mft, outb: MFCreateMemoryBuffer(n).ctx("AAC")? })
         }
     }
 
@@ -191,7 +200,7 @@ impl AacDecoder {
                         return Ok(true);
                     }
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {}
-                    Err(e) => return Err(format!("AAC çözme: {e}")),
+                    Err(e) => return Err(trf!("AAC çözme: {e}", "AAC decoding: {e}")),
                 }
                 let Some(&(pos, len, t)) = self.t.samples.get(self.next) else { return Ok(false) };
                 self.next += 1;
@@ -200,7 +209,7 @@ impl AacDecoder {
                 b.Lock(&mut p, None, None).ctx("AAC")?;
                 let n = self.f.seek_read(std::slice::from_raw_parts_mut(p, len as usize), pos);
                 b.Unlock().ctx("AAC")?;
-                if n.ctx("okunamadı")? != len as usize {
+                if n.ctx(tr!("okunamadı", "could not read"))? != len as usize {
                     return Ok(false);
                 }
                 b.SetCurrentLength(len).ctx("AAC")?;
@@ -208,7 +217,7 @@ impl AacDecoder {
                 s.AddBuffer(&b).ctx("AAC")?;
                 s.SetSampleTime((t * 1e7).round() as i64).ctx("AAC")?;
                 s.SetSampleDuration(FRAME_100NS).ctx("AAC")?;
-                self.mft.ProcessInput(0, &s, 0).ctx("AAC giriş")?;
+                self.mft.ProcessInput(0, &s, 0).ctx(tr!("AAC giriş", "AAC input"))?;
             }
         }
     }
@@ -219,7 +228,7 @@ trait CtxNone<T> {
 }
 impl<T> CtxNone<T> for Option<T> {
     fn ctx_none(self) -> Res<T> {
-        self.ok_or_else(|| "AAC çözme".into())
+        self.ok_or_else(|| tr!("AAC çözme", "AAC decoding").into())
     }
 }
 
@@ -256,10 +265,26 @@ impl AudioReader {
         Ok(Self { src: Self::open_mf(p, 0)?, buf: vec![], at: 0, eof: false })
     }
 
+    /// Programın içine gömülü ses
+    pub fn open_mem(d: &[u8]) -> Res<Self> {
+        mf_startup();
+        let r = unsafe {
+            let s = SHCreateMemStream(Some(d)).ok_or(tr!("ses açılamadı", "could not open the audio"))?;
+            let b = MFCreateMFByteStreamOnStream(&s).ctx(tr!("ses açılamadı", "could not open the audio"))?;
+            MFCreateSourceReaderFromByteStream(&b, None).ctx(tr!("ses açılamadı", "could not open the audio"))?
+        };
+        Ok(Self { src: Self::select(r, 0)?, buf: vec![], at: 0, eof: false })
+    }
+
     fn open_mf(p: &Path, n: usize) -> Res<Source> {
         unsafe {
-            let r = MFCreateSourceReaderFromURL(&HSTRING::from(p), None).ctx("ses açılamadı")?;
-            r.SetStreamSelection(ALL, false).ctx("ses")?;
+            Self::select(MFCreateSourceReaderFromURL(&HSTRING::from(p), None).ctx(tr!("ses açılamadı", "could not open the audio"))?, n)
+        }
+    }
+
+    fn select(r: IMFSourceReader, n: usize) -> Res<Source> {
+        unsafe {
+            r.SetStreamSelection(ALL, false).ctx(tr!("ses", "audio"))?;
             let mut ids = vec![];
             let mut i = 0;
             while let Ok(t) = r.GetNativeMediaType(i, 0) {
@@ -268,14 +293,14 @@ impl AudioReader {
                 }
                 i += 1;
             }
-            let stream = *ids.get(n).ok_or("ses kanalı yok")?;
-            r.SetStreamSelection(stream, true).ctx("ses")?;
-            let t = MFCreateMediaType().ctx("ses")?;
-            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx("ses")?;
-            t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).ctx("ses")?;
-            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000).ctx("ses")?;
-            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).ctx("ses")?;
-            r.SetCurrentMediaType(stream, None, &t).ctx("ses çözücü")?;
+            let stream = *ids.get(n).ok_or(tr!("ses kanalı yok", "no such audio track"))?;
+            r.SetStreamSelection(stream, true).ctx(tr!("ses", "audio"))?;
+            let t = MFCreateMediaType().ctx(tr!("ses", "audio"))?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ctx(tr!("ses", "audio"))?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).ctx(tr!("ses", "audio"))?;
+            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000).ctx(tr!("ses", "audio"))?;
+            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).ctx(tr!("ses", "audio"))?;
+            r.SetCurrentMediaType(stream, None, &t).ctx(tr!("ses çözücü", "audio decoder"))?;
             Ok(Source::Mf(r, stream))
         }
     }
@@ -300,9 +325,9 @@ impl AudioReader {
             Source::Mf(r, i) => {
                 let Some((s, pts)) = read(r, *i)? else { return Ok(false) };
                 unsafe {
-                    let b = s.ConvertToContiguousBuffer().ctx("ses")?;
+                    let b = s.ConvertToContiguousBuffer().ctx(tr!("ses", "audio"))?;
                     let (mut p, mut n) = (std::ptr::null_mut(), 0);
-                    b.Lock(&mut p, None, Some(&mut n)).ctx("ses")?;
+                    b.Lock(&mut p, None, Some(&mut n)).ctx(tr!("ses", "audio"))?;
                     f(buf, at, std::slice::from_raw_parts(p as *const f32, n as usize / 4), pts);
                     let _ = b.Unlock();
                 }

@@ -65,7 +65,7 @@ impl Painter {
                     None,
                     None,
                 )
-                .ctx("pencere yüzeyi")?;
+                .ctx(tr!("pencere yüzeyi", "window surface"))?;
             let _ = f.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
             let (vb, pb) = (compile(HLSL, s!("vs"), s!("vs_4_0"))?, compile(HLSL, s!("ps"), s!("ps_4_0"))?);
             let (mut vs, mut ps, mut il, mut blend, mut raster, mut sampler, mut cb) = (None, None, None, None, None, None, None);
@@ -77,7 +77,7 @@ impl Painter {
                 bytes(&vb),
                 Some(&mut il),
             )
-            .ctx("il")?;
+            .ctx(tr!("il", "thread"))?;
             let mut bd = D3D11_BLEND_DESC::default();
             bd.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
                 BlendEnable: true.into(),
@@ -152,7 +152,7 @@ impl Painter {
                     };
                     let init = D3D11_SUBRESOURCE_DATA { pSysMem: px, SysMemPitch: w as u32 * 4, SysMemSlicePitch: 0 };
                     let mut t = None;
-                    self.gpu.dev.CreateTexture2D(&desc, Some(&init), Some(&mut t)).ctx("doku")?;
+                    self.gpu.dev.CreateTexture2D(&desc, Some(&init), Some(&mut t)).ctx(tr!("doku", "texture"))?;
                     let t = t.unwrap();
                     let v = srv(&self.gpu, &t)?;
                     self.tex.insert(*id, (t, v));
@@ -168,12 +168,12 @@ impl Painter {
             let cap = (n * 3 / 2).max(64 * 1024);
             let mut b = None;
             let d = D3D11_BUFFER_DESC { ByteWidth: cap as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: bind.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
-            gpu.dev.CreateBuffer(&d, None, Some(&mut b)).ctx("tampon")?;
+            gpu.dev.CreateBuffer(&d, None, Some(&mut b)).ctx(tr!("tampon", "buffer"))?;
             *slot = Some((b.unwrap(), cap));
         }
         let b = &slot.as_ref().unwrap().0;
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        gpu.ctx.Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).ctx("tampon")?;
+        gpu.ctx.Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).ctx(tr!("tampon", "buffer"))?;
         std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, m.pData as *mut u8, n);
         gpu.ctx.Unmap(b, 0);
         Ok(())
@@ -183,9 +183,9 @@ impl Painter {
         self.update(d)?;
         unsafe {
             if self.rtv.is_none() {
-                let bb: ID3D11Texture2D = self.sc.GetBuffer(0).ctx("yüzey")?;
+                let bb: ID3D11Texture2D = self.sc.GetBuffer(0).ctx(tr!("yüzey", "surface"))?;
                 let mut v = None;
-                self.gpu.dev.CreateRenderTargetView(&bb, None, Some(&mut v)).ctx("yüzey")?;
+                self.gpu.dev.CreateRenderTargetView(&bb, None, Some(&mut v)).ctx(tr!("yüzey", "surface"))?;
                 self.rtv = v;
             }
             self.verts.clear();
@@ -252,11 +252,11 @@ impl Painter {
             r?;
             #[cfg(feature = "uitest")]
             if let Some(p) = self.shot.take() {
-                let (w, h, bgra) = self.gpu.read_bgra(&self.sc.GetBuffer(0).ctx("yüzey")?)?;
+                let (w, h, bgra) = self.gpu.read_bgra(&self.sc.GetBuffer(0).ctx(tr!("yüzey", "surface"))?)?;
                 crate::media::image::save_image(&p, &crate::media::image::Image { w, h, bgra })?;
                 println!("cekildi");
             }
-            self.sc.Present(1, DXGI_PRESENT(0)).ok().ctx("ekran kartı bağlantısı koptu")?;
+            self.sc.Present(1, DXGI_PRESENT(0)).ok().ctx(tr!("ekran kartı bağlantısı koptu", "lost the connection to the graphics card"))?;
         }
         for id in &d.free {
             self.tex.remove(id);

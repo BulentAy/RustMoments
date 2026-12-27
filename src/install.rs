@@ -1,6 +1,6 @@
 //! Kullanıcı bazlı kurulum ve kaldırma; yönetici izni gerekmez.
 use crate::ipc::{self, Cmd};
-use crate::util::{cache_dir, wide, Ctx, Res};
+use crate::util::{cache_dir, wide, Ctx, Res, NAME, OLD_NAME};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::core::{w, Interface, HSTRING, PCWSTR};
@@ -11,20 +11,24 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, IDCANCEL, WM_CLOSE};
 
-const EXE: &str = "RustMoment.exe";
+const EXE: &str = "RustMoments.exe";
+const OLD_EXE: &str = "RustMoment.exe";
 
 /// Kurulumun dokunduğu yerler. `RUSTMOMENT_HOME` verilirse hepsi o klasörde kalır (denemeler).
 struct Places {
+    /// Eski adla kurulmuş kopya yerinde kalır: görev çubuğuna sabitlenen simge o dosyayı gösterir
+    exe: PathBuf,
     dir: PathBuf,
     start_menu: PathBuf,
     desktop: PathBuf,
+    /// Kayıt adları eski kalır; değişirse güncellenen kurulum listede iki kez görünür
     uninstall_key: HSTRING,
     run_key: HSTRING,
 }
 
 fn known(id: &windows::core::GUID) -> Res<PathBuf> {
     unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ctx("klasör bulunamadı")?;
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ctx(tr!("klasör bulunamadı", "folder not found"))?;
         let s = p.to_string().unwrap_or_default();
         CoTaskMemFree(Some(p.0 as _));
         Ok(s.into())
@@ -34,16 +38,23 @@ fn known(id: &windows::core::GUID) -> Res<PathBuf> {
 impl Places {
     fn get() -> Res<Self> {
         if let Some(h) = std::env::var_os("RUSTMOMENT_HOME").map(PathBuf::from) {
+            let dir = h.join("program");
+            let exe = dir.join(if dir.join(OLD_EXE).exists() { OLD_EXE } else { EXE });
             return Ok(Self {
-                dir: h.join("program"),
+                exe,
+                dir,
                 start_menu: h.join("baslat"),
                 desktop: h.join("masaustu"),
                 uninstall_key: r"Software\RustMomentDeneme\Uninstall".into(),
                 run_key: r"Software\RustMomentDeneme\Run".into(),
             });
         }
+        let programs = known(&FOLDERID_LocalAppData)?.join("Programs");
+        let (old, new) = (programs.join(OLD_NAME), programs.join(NAME));
+        let (dir, exe) = if old.join(OLD_EXE).exists() { (old, OLD_EXE) } else { (new, EXE) };
         Ok(Self {
-            dir: known(&FOLDERID_LocalAppData)?.join("Programs").join("RustMoment"),
+            exe: dir.join(exe),
+            dir,
             start_menu: known(&FOLDERID_Programs)?,
             desktop: known(&FOLDERID_Desktop)?,
             uninstall_key: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustMoment".into(),
@@ -51,10 +62,18 @@ impl Places {
         })
     }
     fn exe(&self) -> PathBuf {
-        self.dir.join(EXE)
+        self.exe.clone()
     }
-    fn links(&self) -> [PathBuf; 2] {
-        [self.start_menu.join("RustMoment.lnk"), self.desktop.join("RustMoment.lnk")]
+    fn links(&self, name: &str) -> [PathBuf; 2] {
+        [&self.start_menu, &self.desktop].map(|d| d.join(format!("{name}.lnk")))
+    }
+    /// Eski adlı kısayolların adını düzeltir; kullanıcının sildiği kısayol geri gelmez.
+    fn rename_links(&self) {
+        for (old, new) in self.links(OLD_NAME).iter().zip(self.links(NAME)) {
+            if old.exists() {
+                let _ = if new.exists() { std::fs::remove_file(old) } else { std::fs::rename(old, new) };
+            }
+        }
     }
 }
 
@@ -68,7 +87,7 @@ fn ask(title: &str, text: &str, yes: &str, no: &str, check: Option<&str>) -> (bo
     let mut cfg = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_VERIFICATION_FLAG_CHECKED | TDF_SIZE_TO_CONTENT,
-        pszWindowTitle: w!("RustMoment"),
+        pszWindowTitle: w!("RustMoments"),
         pszMainInstruction: PCWSTR(t.as_ptr()),
         pszContent: PCWSTR(c.as_ptr()),
         cButtons: buttons.len() as u32,
@@ -118,7 +137,7 @@ fn close_running() {
 }
 
 /// Süreç kapanır kapanmaz dosya kilidi kalkmayabilir.
-fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     for _ in 0..30 {
         if f().is_ok() {
             return Ok(());
@@ -130,11 +149,11 @@ fn retry(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
 
 fn shortcut(link: &Path, exe: &Path) -> Res<()> {
     unsafe {
-        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ctx("kısayol")?;
-        l.SetPath(&HSTRING::from(exe)).ctx("kısayol")?;
-        l.SetWorkingDirectory(&HSTRING::from(exe.parent().unwrap_or(exe))).ctx("kısayol")?;
-        l.SetDescription(w!("Oyun klibi kaydet, düzenle, paylaş")).ctx("kısayol")?;
-        l.cast::<IPersistFile>().ctx("kısayol")?.Save(&HSTRING::from(link), true).ctx("kısayol")
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ctx(tr!("kısayol", "shortcut"))?;
+        l.SetPath(&HSTRING::from(exe)).ctx(tr!("kısayol", "shortcut"))?;
+        l.SetWorkingDirectory(&HSTRING::from(exe.parent().unwrap_or(exe))).ctx(tr!("kısayol", "shortcut"))?;
+        l.SetDescription(tr!(w!("Oyun klibi kaydet, düzenle, paylaş"), w!("Record, edit and share game clips"))).ctx(tr!("kısayol", "shortcut"))?;
+        l.cast::<IPersistFile>().ctx(tr!("kısayol", "shortcut"))?.Save(&HSTRING::from(link), true).ctx(tr!("kısayol", "shortcut"))
     }
 }
 
@@ -146,15 +165,16 @@ fn refresh_icons() {
 
 fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     close_running();
-    std::fs::create_dir_all(&p.dir).ctx("klasör oluşturulamadı")?;
+    std::fs::create_dir_all(&p.dir).ctx(tr!("klasör oluşturulamadı", "could not create the folder"))?;
     // Yarım kalan yazma eski sürümü bozmasın
-    let tmp = p.dir.join("RustMoment.yeni");
-    std::fs::write(&tmp, payload).ctx("dosya yazılamadı")?;
+    let tmp = p.dir.join("RustMoments.yeni");
+    std::fs::write(&tmp, payload).ctx(tr!("dosya yazılamadı", "could not write the file"))?;
     if let Err(e) = retry(|| std::fs::rename(&tmp, p.exe())) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("RustMoment hâlâ açık görünüyor; kapatıp yeniden dene ({e})"));
+        return Err(trf!("RustMoments hâlâ açık görünüyor; kapatıp yeniden dene ({e})", "RustMoments still seems to be open; close it and try again ({e})"));
     }
-    let [start, desk] = p.links();
+    p.rename_links();
+    let [start, desk] = p.links(NAME);
     shortcut(&start, &p.exe())?;
     if desktop {
         shortcut(&desk, &p.exe())?;
@@ -163,13 +183,13 @@ fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     let exe = p.exe().display().to_string();
     let text = |n: PCWSTR, v: &str| {
         let v = wide(v);
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, n, REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().ctx("kayıt defteri") }
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, n, REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().ctx(tr!("kayıt defteri", "registry")) }
     };
-    let num = |n: PCWSTR, v: u32| unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, n, REG_DWORD.0, Some(&v as *const _ as _), 4).ok().ctx("kayıt defteri") };
-    text(w!("DisplayName"), "RustMoment")?;
+    let num = |n: PCWSTR, v: u32| unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, n, REG_DWORD.0, Some(&v as *const _ as _), 4).ok().ctx(tr!("kayıt defteri", "registry")) };
+    text(w!("DisplayName"), NAME)?;
     text(w!("DisplayIcon"), &exe)?;
     text(w!("DisplayVersion"), env!("CARGO_PKG_VERSION"))?;
-    text(w!("Publisher"), "RustMoment")?;
+    text(w!("Publisher"), NAME)?;
     text(w!("InstallLocation"), &p.dir.display().to_string())?;
     text(w!("UninstallString"), &format!("\"{exe}\" --uninstall"))?;
     num(w!("EstimatedSize"), (payload.len() / 1024) as u32)?;
@@ -178,7 +198,7 @@ fn install(p: &Places, payload: &[u8], desktop: bool) -> Res<()> {
     // Ayardan kapatılmadıysa bilgisayar açılınca başlar; program hiç açılmadan da geçerli olsun
     if crate::config::Config::load().autostart {
         let v = wide(&format!("\"{exe}\" --daemon"));
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.run_key, w!("RustMoment"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().ctx("başlangıç kaydı")? };
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &p.run_key, w!("RustMoment"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok().ctx(tr!("başlangıç kaydı", "startup entry"))? };
     }
     Ok(())
 }
@@ -190,10 +210,13 @@ pub fn note_version() {
     if me.is_none() || me != p.exe().canonicalize().ok() || reg_text(HKEY_CURRENT_USER, &p.uninstall_key, w!("DisplayVersion")).is_none_or(|v| v == crate::update::VERSION) {
         return;
     }
-    let v = wide(crate::update::VERSION);
-    unsafe {
-        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, w!("DisplayVersion"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2);
+    for (n, v) in [(w!("DisplayVersion"), crate::update::VERSION), (w!("DisplayName"), NAME), (w!("Publisher"), NAME)] {
+        let v = wide(v);
+        unsafe {
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &p.uninstall_key, n, REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2);
+        }
     }
+    p.rename_links();
     refresh_icons();
 }
 
@@ -203,19 +226,22 @@ pub fn setup(payload: &[u8]) -> Res<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     if windows_build() < 19041 {
-        return Err("RustMoment için Windows 10 sürüm 2004 ya da daha yenisi gerekiyor.".into());
+        return Err(tr!("RustMoments için Windows 10 sürüm 2004 ya da daha yenisi gerekiyor.", "RustMoments needs Windows 10 version 2004 or newer.").into());
     }
     let p = Places::get()?;
+    if p.exe().exists() {
+        crate::config::Config::load();
+    }
     let silent = std::env::args().any(|a| a == "--sessiz");
     let mut desktop = true;
     if !silent {
         let update = p.exe().exists();
         let (ok, d) = ask(
-            if update { "RustMoment güncellensin mi?" } else { "RustMoment kurulsun mu?" },
-            "Oyun kliplerini kaydeder, düzenler ve Discord'da paylaşır.\nYönetici izni gerekmez; ayarların ve kliplerin korunur.",
-            if update { "Güncelle" } else { "Kur" },
-            "Vazgeç",
-            Some("Masaüstüne kısayol koy"),
+            if update { tr!("RustMoments güncellensin mi?", "Update RustMoments?") } else { tr!("RustMoments kurulsun mu?", "Install RustMoments?") },
+            tr!("Oyun kliplerini kaydeder, düzenler ve Discord'da paylaşır.\nYönetici izni gerekmez; ayarların ve kliplerin korunur.", "Records, edits and shares your game clips.\nNo administrator rights needed; your settings and clips are kept."),
+            if update { tr!("Güncelle", "Update") } else { tr!("Kur", "Install") },
+            tr!("Vazgeç", "Cancel"),
+            Some(tr!("Masaüstüne kısayol koy", "Add a desktop shortcut")),
         );
         if !ok {
             return Ok(());
@@ -223,26 +249,27 @@ pub fn setup(payload: &[u8]) -> Res<()> {
         desktop = d;
     }
     install(&p, payload, desktop)?;
-    if !silent && ask("RustMoment kuruldu", "Bilgisayar açılınca arka planda başlar, oyunu kendisi algılar.\nİstemezsen Kayıt ayarlarından kapatabilirsin.\nKlip kaydetme tuşu: Alt + F10 (Kayıt ayarlarından değiştirebilirsin).", "Şimdi aç", "Kapat", None).0 {
-        std::process::Command::new(p.exe()).current_dir(&p.dir).spawn().ctx("açılamadı")?;
+    if !silent && ask(tr!("RustMoments kuruldu", "RustMoments is installed"), tr!("Bilgisayar açılınca arka planda başlar, oyunu kendisi algılar.\nİstemezsen Genel ayarlarından kapatabilirsin.\nKlip kaydetme tuşu: Alt + F10 (Kayıt ayarlarından değiştirebilirsin).", "It starts in the background with Windows and detects games on its own.\nYou can turn this off in the General settings.\nKey to save a clip: Alt + F10 (you can change it in the Recording settings)."), tr!("Şimdi aç", "Open now"), tr!("Kapat", "Close"), None).0 {
+        std::process::Command::new(p.exe()).current_dir(&p.dir).spawn().ctx(tr!("açılamadı", "could not open"))?;
     }
     Ok(())
 }
 
 /// Windows'un "Yüklü uygulamalar" listesinden çağrılır. Klipler ve ayarlar kalır.
 pub fn uninstall() -> Res<()> {
+    crate::config::Config::load();
     let p = Places::get()?;
-    let me = std::env::current_exe().ctx("konum")?;
-    // Elle kopyalanmış bir RustMoment.exe kurulu olanı silmesin
+    let me = std::env::current_exe().ctx(tr!("konum", "location"))?;
+    // Elle kopyalanmış bir kopya kurulu olanı silmesin
     if !me.canonicalize().ok().zip(p.exe().canonicalize().ok()).is_some_and(|(a, b)| a == b) {
-        return Err("Bu kopya kurulum programıyla kurulmamış; dosyayı silmen yeterli.".into());
+        return Err(tr!("Bu kopya kurulum programıyla kurulmamış; dosyayı silmen yeterli.", "This copy was not installed with the installer; you can simply delete the file.").into());
     }
     let silent = std::env::args().any(|a| a == "--sessiz");
-    if !silent && !ask("RustMoment kaldırılsın mı?", "Program ve kısayolları silinir. Kliplerin ve ayarların bilgisayarında kalır.", "Kaldır", "Vazgeç", None).0 {
+    if !silent && !ask(tr!("RustMoments kaldırılsın mı?", "Uninstall RustMoments?"), tr!("Program ve kısayolları silinir. Kliplerin ve ayarların bilgisayarında kalır.", "The app and its shortcuts are removed. Your clips and settings stay on your PC."), tr!("Kaldır", "Remove"), tr!("Vazgeç", "Cancel"), None).0 {
         return Ok(());
     }
     close_running();
-    for l in p.links() {
+    for l in p.links(NAME).into_iter().chain(p.links(OLD_NAME)) {
         let _ = std::fs::remove_file(l);
     }
     unsafe {
@@ -253,13 +280,14 @@ pub fn uninstall() -> Res<()> {
     }
     // Küçük resimler ve tampon; yeniden üretilebilir
     let _ = std::fs::remove_dir_all(cache_dir());
+    crate::update::clean(&me);
     // Çalışan dosya silinemez ama taşınabilir
-    let _ = std::fs::rename(&me, std::env::temp_dir().join(format!("RustMoment-kaldirildi-{}.exe", std::process::id())));
+    let _ = std::fs::rename(&me, std::env::temp_dir().join(format!("RustMoments-kaldirildi-{}.exe", std::process::id())));
     let _ = std::env::set_current_dir(std::env::temp_dir());
     // Yalnızca boşsa silinir; kullanıcının koyduğu dosyalara dokunulmaz
     let _ = std::fs::remove_dir(&p.dir);
     if !silent {
-        ask("RustMoment kaldırıldı", "", "Tamam", "", None);
+        ask(tr!("RustMoments kaldırıldı", "RustMoments was uninstalled"), "", tr!("Tamam", "OK"), "", None);
     }
     Ok(())
 }

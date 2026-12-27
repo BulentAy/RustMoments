@@ -155,6 +155,6 @@ pub fn chime() {
 pub fn message_box(text: &str) {
     let t = wide(text);
     unsafe {
-        MessageBoxW(None, PCWSTR(t.as_ptr()), w!("RustMoment"), MB_ICONERROR);
+        MessageBoxW(None, PCWSTR(t.as_ptr()), w!("RustMoments"), MB_ICONERROR);
     }
 }

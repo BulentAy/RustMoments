@@ -52,8 +52,23 @@ fn client_crop(hwnd: HWND, content: (i32, i32)) -> RECT {
     }
 }
 
+/// Görüntü bu süre hiç değişmediyse (oyun arkada, yükleme takıldı, boş masaüstü) her karede
+/// yeniden sıkıştırmak yerine seyrek kare yeter; ilk değişiklikte tam hıza dönülür.
+const STILL: i64 = 2_500_000;
+const STILL_STEP: i64 = 1_000_000;
+
+/// Bu kare sıkıştırılmalı mı: `fresh` gönderilmemiş yeni görüntü var, `changed` son değişiklik, `sent` son gönderilen
+fn worth_sending(now: i64, fresh: bool, changed: i64, sent: i64) -> bool {
+    fresh || now - changed < STILL || now - sent >= STILL_STEP
+}
+
 /// Oyundan başka bir programa geçildi mi
 fn behind(t: &Target) -> bool {
+    // Denemelerde odağı almayan örnek oyun önde sayılır
+    #[cfg(feature = "uitest")]
+    if std::env::var_os("RUSTMOMENT_ONDE").is_some() {
+        return false;
+    }
     unsafe {
         let f = GetForegroundWindow();
         let mut pid = 0;
@@ -87,14 +102,14 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
         let gpu = Gpu::new(adapter_for_monitor(HMONITOR(t.monitor as _)))?;
         let dxgi: IDXGIDevice = gpu.dev.cast().ctx("DXGI")?;
         let _ = dxgi.SetGPUThreadPriority(7);
-        let d3d: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi).ctx("WinRT aygıtı")?.cast().ctx("WinRT aygıtı")?;
+        let d3d: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi).ctx(tr!("WinRT aygıtı", "WinRT device"))?.cast().ctx(tr!("WinRT aygıtı", "WinRT device"))?;
 
-        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ctx("ekran yakalama desteklenmiyor")?;
-        let item: GraphicsCaptureItem = if t.hwnd != 0 { interop.CreateForWindow(hwnd) } else { interop.CreateForMonitor(HMONITOR(t.monitor as _)) }.ctx("yakalama başlatılamadı")?;
-        let mut size = item.Size().ctx("boyut")?;
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().ctx(tr!("ekran yakalama desteklenmiyor", "screen capture is not supported"))?;
+        let item: GraphicsCaptureItem = if t.hwnd != 0 { interop.CreateForWindow(hwnd) } else { interop.CreateForMonitor(HMONITOR(t.monitor as _)) }.ctx(tr!("yakalama başlatılamadı", "could not start capture"))?;
+        let mut size = item.Size().ctx(tr!("boyut", "size"))?;
         let fmt = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, fmt, 3, size).ctx("kare havuzu")?;
-        let ses = pool.CreateCaptureSession(&item).ctx("yakalama oturumu")?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, fmt, 3, size).ctx(tr!("kare havuzu", "frame pool"))?;
+        let ses = pool.CreateCaptureSession(&item).ctx(tr!("yakalama oturumu", "capture session"))?;
         let _ = ses.SetIsCursorCaptureEnabled(cfg.cursor);
         let _ = ses.SetIsBorderRequired(false);
         let step = 10_000_000 / cfg.fps as i64;
@@ -111,10 +126,10 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
         stats.height.store(out.1, Relaxed);
         *stats.encoder.lock().unwrap() = format!("{} · {}", gpu.name, if cfg.codec == crate::config::Codec::H264 { "H.264" } else { "HEVC" });
         sink.lock().unwrap().set_size(out.0, out.1);
-        ses.StartCapture().ctx("yakalama başlatılamadı")?;
+        ses.StartCapture().ctx(tr!("yakalama başlatılamadı", "could not start capture"))?;
         log(&format!("yakalama: {}x{} → {}x{}{} @{} | {}", size.Width, size.Height, out.0, out.1, if wide { " (uzatıldı)" } else { "" }, cfg.fps, enc.name));
 
-        let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).ctx("zamanlayıcı")?;
+        let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).ctx(tr!("zamanlayıcı", "timer"))?;
         let mut conv: Option<Converter> = None;
         let mut last: Option<(Direct3D11CaptureFrame, ID3D11Texture2D)> = None;
         let start = now_100ns();
@@ -122,6 +137,7 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
         let mut mismatch = 0;
         // Oyuna dönerken ekran modu pencereden geç oturur; uzatma ancak iki denetim üst üste "dar değil" derse bırakılır
         let (mut flat, mut recheck) = (0, 0i64);
+        let (mut fresh, mut changed, mut last_sent) = (false, start, start);
 
         let result = (|| -> Res<()> {
             while !stop.load(Relaxed) {
@@ -158,22 +174,24 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                 // Oyun arkadayken son görüntüsü bekler; küçülen ya da kararan pencere kayda girmez
                 let away = last.is_some() && behind(t);
                 while let Some(f) = (!away).then(|| pool.TryGetNextFrame().ok()).flatten() {
-                    let a: IDirect3DDxgiInterfaceAccess = f.Surface().ctx("kare")?.cast().ctx("kare")?;
-                    let tex: ID3D11Texture2D = a.GetInterface().ctx("kare")?;
+                    let a: IDirect3DDxgiInterfaceAccess = f.Surface().ctx(tr!("kare", "frame"))?.cast().ctx(tr!("kare", "frame"))?;
+                    let tex: ID3D11Texture2D = a.GetInterface().ctx(tr!("kare", "frame"))?;
                     if let Some((old, _)) = last.replace((f, tex)) {
                         let _ = old.Close();
                     }
+                    (fresh, changed) = (true, due);
                 }
                 let Some((f, tex)) = &last else { continue };
 
-                let cs = f.ContentSize().ctx("kare")?;
+                let cs = f.ContentSize().ctx(tr!("kare", "frame"))?;
                 if away {
                     mismatch = 0;
                 } else if tick % 30 == 0 || tick == recheck {
-                    crop = client_crop(hwnd, (cs.Width, cs.Height));
+                    let was = (std::mem::replace(&mut crop, client_crop(hwnd, (cs.Width, cs.Height))), wide);
                     let now = stretches(&crop);
                     flat = if now { 0 } else { flat + 1 };
                     wide = now || wide && flat < 2;
+                    fresh |= was != (crop, wide);
                     let min = t.hwnd != 0 && IsIconic(hwnd).as_bool();
                     let want = record_size(&crop, wide, cfg.height);
                     mismatch = if want != out && !min { mismatch + 1 } else { 0 };
@@ -182,7 +200,10 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                     }
                 }
 
-                if !enc.ready() {
+                if !worth_sending(due, fresh, changed, last_sent) {
+                    // Önceki kare ekranda kalıyor; eksik sayılmaz
+                    sent += 1;
+                } else if !enc.ready() {
                     stats.dropped.fetch_add(1, Relaxed);
                 } else if let Some((s, nv12, sub)) = enc.frame() {
                     let mut d = Default::default();
@@ -198,6 +219,7 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                     conv.as_mut().unwrap().blt(tex, 0, &nv12, sub, src, dst)?;
                     enc.submit(&s, due, step)?;
                     sent += 1;
+                    (fresh, last_sent) = (false, due);
                 } else {
                     stats.dropped.fetch_add(1, Relaxed);
                 }
@@ -208,7 +230,7 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
                         let _ = old.Close();
                     }
                     conv = None;
-                    pool.Recreate(&d3d, fmt, 3, size).ctx("kare havuzu")?;
+                    pool.Recreate(&d3d, fmt, 3, size).ctx(tr!("kare havuzu", "frame pool"))?;
                     crop = client_crop(hwnd, (cs.Width, cs.Height));
                     wide = stretches(&crop);
                     recheck = tick + 6;
@@ -227,5 +249,31 @@ pub fn run(t: &Target, cfg: &Config, sink: Arc<Mutex<Sink>>, stats: &Stats, stop
         let _ = pool.Close();
         let _ = CloseHandle(timer);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn still_picture_is_sent_rarely() {
+        let step = 166_667;
+        let (mut changed, mut sent, mut n) = (0, 0, [0; 3]);
+        for i in 1..=900i64 {
+            let t = i * step;
+            // 5 sn 30 kare/sn oyun, 5 sn duran görüntü, 5 sn 60 kare/sn oyun
+            let part = ((i - 1) / 300) as usize;
+            let fresh = match part { 0 => i % 2 == 0, 1 => false, _ => true };
+            if fresh {
+                changed = t;
+            }
+            if worth_sending(t, fresh, changed, sent) {
+                sent = t;
+                n[part] += 1;
+            }
+        }
+        // Yavaş oyunda bile kare hızı sabit kalır; yalnızca gerçekten duran görüntü seyrekleşir
+        assert_eq!((n[0], n[2]), (300, 300));
+        assert!((50..=70).contains(&n[1]), "{n:?}");
     }
 }

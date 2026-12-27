@@ -47,14 +47,14 @@ pub fn save_image(p: &Path, i: &Image) -> Res<()> {
 pub fn load(p: &Path) -> Res<Image> {
     unsafe {
         let f = wic()?;
-        let d = f.CreateDecoderFromFilename(&HSTRING::from(p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ctx("resim")?;
-        let fr = d.GetFrame(0).ctx("resim")?;
-        let c = f.CreateFormatConverter().ctx("resim")?;
-        c.Initialize(&fr, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ctx("resim")?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ctx(tr!("resim", "picture"))?;
+        let fr = d.GetFrame(0).ctx(tr!("resim", "picture"))?;
+        let c = f.CreateFormatConverter().ctx(tr!("resim", "picture"))?;
+        c.Initialize(&fr, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ctx(tr!("resim", "picture"))?;
         let (mut w, mut h) = (0, 0);
-        c.GetSize(&mut w, &mut h).ctx("resim")?;
+        c.GetSize(&mut w, &mut h).ctx(tr!("resim", "picture"))?;
         let mut bgra = vec![0; (w * h * 4) as usize];
-        c.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ctx("resim")?;
+        c.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ctx(tr!("resim", "picture"))?;
         Ok(Image { w, h, bgra })
     }
 }
@@ -63,17 +63,17 @@ pub fn load(p: &Path) -> Res<Image> {
 pub fn load_scaled(p: &Path, size: Option<(u32, u32)>) -> Res<Image> {
     unsafe {
         let f = wic()?;
-        let d = f.CreateDecoderFromFilename(&HSTRING::from(p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ctx("resim açılamadı")?;
-        let c = f.CreateFormatConverter().ctx("resim")?;
-        c.Initialize(&d.GetFrame(0).ctx("resim")?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ctx("resim")?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ctx(tr!("resim açılamadı", "could not open the picture"))?;
+        let c = f.CreateFormatConverter().ctx(tr!("resim", "picture"))?;
+        c.Initialize(&d.GetFrame(0).ctx(tr!("resim", "picture"))?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ctx(tr!("resim", "picture"))?;
         let (mut w, mut h) = (0, 0);
-        c.GetSize(&mut w, &mut h).ctx("resim")?;
+        c.GetSize(&mut w, &mut h).ctx(tr!("resim", "picture"))?;
         let k = (2048.0 / w.max(h).max(1) as f64).min(1.0);
         let (w, h) = size.unwrap_or((((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1)));
-        let s = f.CreateBitmapScaler().ctx("resim")?;
-        s.Initialize(&c, w, h, WICBitmapInterpolationModeFant).ctx("resim")?;
+        let s = f.CreateBitmapScaler().ctx(tr!("resim", "picture"))?;
+        s.Initialize(&c, w, h, WICBitmapInterpolationModeFant).ctx(tr!("resim", "picture"))?;
         let mut bgra = vec![0; w as usize * h as usize * 4];
-        s.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ctx("resim")?;
+        s.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ctx(tr!("resim", "picture"))?;
         Ok(Image { w, h, bgra })
     }
 }
@@ -94,13 +94,13 @@ impl Grabber {
     }
     pub fn grab(&mut self, at: f64) -> Res<Image> {
         self.rd.seek(at)?;
-        let f = self.rd.next()?.ok_or("kare okunamadı")?;
+        let f = self.rd.next()?.ok_or(tr!("kare okunamadı", "could not read the frame"))?;
         self.convert(f)
     }
     /// Tam olarak `t` anında görünen kare
     pub fn grab_exact(&mut self, t: f64, half: f64) -> Res<Image> {
         self.rd.seek(t)?;
-        let mut f = self.rd.next()?.ok_or("kare okunamadı")?;
+        let mut f = self.rd.next()?.ok_or(tr!("kare okunamadı", "could not read the frame"))?;
         while f.pts < t - half {
             match self.rd.next()? {
                 Some(n) => f = n,

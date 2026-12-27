@@ -1,5 +1,7 @@
 //! Klip başına favori, açıklama ve paylaşım geçmişi (clips.json).
-use crate::media::export::{Cover, Edit};
+use crate::media::export::{Cover, Edit, TextItem};
+use crate::media::sfx::Sound;
+use crate::media::voice::Voice;
 use crate::util::{config_dir, log, Ctx, Res};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,6 +36,13 @@ pub struct Meta {
     /// 16:9 kopyası çıkarıldı; kopya silinse de kendiliğinden yeniden çıkarılmaz
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub widened: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<TextItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<Sound>,
+    /// Sesi değiştirilen kanallar
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub voice: BTreeMap<String, Voice>,
 }
 
 impl Meta {
@@ -50,19 +59,21 @@ impl Meta {
             e.segments = v;
         }
         for a in &mut e.audio {
+            a.voice = self.voice.get(&a.name).copied().unwrap_or_default();
             if let Some(&g) = self.gain.get(&a.name) {
                 a.muted = g <= 0.0;
                 a.volume = if a.muted { 1.0 } else { g };
             }
         }
-        e.covers = self.covers.clone();
+        (e.covers, e.texts, e.sounds) = (self.covers.clone(), self.texts.clone(), self.sounds.clone());
         *e != old
     }
 
     /// Düzenlemeyi saklar; `None` ya da klibin tamamı kesimi siler
     pub fn keep(&mut self, d: Option<&Edit>, dur: f64) {
         self.trim = None;
-        self.covers = d.map(|d| d.covers.clone()).unwrap_or_default();
+        (self.covers, self.texts, self.sounds) = d.map(|d| (d.covers.clone(), d.texts.clone(), d.sounds.clone())).unwrap_or_default();
+        self.voice = d.into_iter().flat_map(|d| &d.audio).filter(|a| a.voice != Voice::Normal).map(|a| (a.name.clone(), a.voice)).collect();
         self.cut = d.map(|d| d.segments.clone()).filter(|v| *v != [(0.0, dur)]).unwrap_or_default();
         self.gain = d.into_iter().flat_map(|d| &d.audio).filter(|a| a.muted || a.volume != 1.0).map(|a| (a.name.clone(), if a.muted { 0.0 } else { a.volume })).collect();
     }
@@ -100,7 +111,7 @@ impl MetaStore {
 
     /// Arka plan işinin ürettiği klibin bilgilerini `import` alsın diye bırakır.
     pub fn leave(p: &Path, m: Meta) -> Res<()> {
-        std::fs::write(config_dir().join("aktar.json"), serde_json::to_vec(&BTreeMap::from([(key(p), m)])).ctx("bilgiler")?).ctx("bilgiler yazılamadı")
+        std::fs::write(config_dir().join("aktar.json"), serde_json::to_vec(&BTreeMap::from([(key(p), m)])).ctx(tr!("bilgiler", "clip details"))?).ctx(tr!("bilgiler yazılamadı", "could not save the clip details"))
     }
 
     /// Başka programdan aktarılan bilgiler bir kez alınır; var olan kayıtlar değişmez.
@@ -202,6 +213,9 @@ mod tests {
         assert!(e2 == e);
         // Gizlenen yer program yeniden açılınca da durur
         e.covers.push(Cover { image: None, color: [0; 3], x: 0.5, y: 0.5, w: 0.2, h: 0.2, start: 0.0, end: 60.0 });
+        e.texts.push(TextItem { text: "a".into(), font: 1, x: 0.5, y: 0.1, size: 0.1, color: [255; 3], outline: true, boxed: false, caps: true, start: 0.0, end: 9.0 });
+        e.sounds.push(Sound { what: crate::media::sfx::What::Built(crate::media::sfx::Fx::Boom), volume: 0.5, start: 1.0, end: 2.0 });
+        e.audio[2].voice = Voice::Robot;
         k.keep(Some(&e), 60.0);
         let r: Meta = serde_json::from_slice(&serde_json::to_vec(&k).unwrap()).unwrap();
         let mut e3 = Edit::new(&i);

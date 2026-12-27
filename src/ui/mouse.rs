@@ -21,11 +21,11 @@ fn dpi_to_step(d: u32) -> f32 {
 }
 
 fn link(i: &Info) -> String {
-    let how = if i.wireless { "Kablosuz" } else { "Kablolu" };
+    let how = if i.wireless { tr!("Kablosuz", "Wireless") } else { tr!("Kablolu", "Wired") };
     match i.battery {
-        _ if !i.found => "Fare bulunamadı; 2.4 GHz alıcıyı ya da kabloyu tak. Bluetooth'ta ayar yapılamaz".into(),
-        None => format!("{how} · fare kapalı ya da uyuyor"),
-        Some((p, charging)) => format!("{how} · pil %{p}{}", if charging { " · şarj oluyor" } else { "" }),
+        _ if !i.found => tr!("Fare bulunamadı; 2.4 GHz alıcıyı ya da kabloyu tak. Bluetooth'ta ayar yapılamaz", "Mouse not found. Plug in the 2.4 GHz receiver or the cable; settings do not work over Bluetooth").into(),
+        None => trf!("{how} · fare kapalı ya da uyuyor", "{how} · the mouse is off or asleep"),
+        Some((p, charging)) => trf!("{how} · pil %{p}{}", "{how} · battery {p}%{}", if charging { tr!(" · şarj oluyor", " · charging") } else { "" }),
     }
 }
 
@@ -39,39 +39,39 @@ impl App {
             self.mouse_info = Some(i);
         }
         let info = self.mouse_info.clone();
-        page_title(ui, "Fare ayarları", "SteelSeries Aerox 3 Wireless; SteelSeries GG açık olmadan da çalışır.");
+        page_title(ui, tr!("Fare", "Mouse"), tr!("SteelSeries Aerox 3 Wireless; SteelSeries GG açık olmadan da çalışır.", "SteelSeries Aerox 3 Wireless, without SteelSeries GG."));
         scroll(ui, |ui| {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     let on = info.as_ref().is_some_and(|i| i.battery.is_some());
                     ui.label(icon(ic::MOUSE, 18.0).color(if on { GREEN } else { DIM }));
                     ui.label(strong("Aerox 3 Wireless", 16.0));
-                    ui.label(dim(info.as_ref().map_or("Aranıyor…".into(), link)));
+                    ui.label(dim(info.as_ref().map_or(tr!("Aranıyor…", "Searching…").into(), link)));
                 });
                 let m = &self.cfg.mouse;
                 let state = match &info {
-                    _ if !m.on => "Kapalıyken fareye hiçbir şey yazılmaz; önce aşağıdan ayarlayıp sonra açabilirsin".into(),
-                    _ if !self.alive => "Kayıt servisi kapalı; ayarlar servis açılınca gönderilir".into(),
-                    Some(i) if i.gg => "SteelSeries GG kapanınca gönderilecek".into(),
-                    Some(i) if !i.done.error.is_empty() => format!("Gönderilemedi, yeniden denenecek: {}", i.done.error),
-                    Some(i) if i.done.applied.as_ref() == Some(m) => "Ayarlar farede".to_string(),
-                    Some(i) if i.battery.is_none() => "Fare açılınca gönderilecek".into(),
-                    _ => "Gönderiliyor…".into(),
+                    _ if !m.on => tr!("Kapalıyken fareye hiçbir şey yazılmaz; önce aşağıdan ayarlayıp sonra açabilirsin", "Nothing is sent to the mouse while this is off; you can set things up below first").into(),
+                    _ if !self.alive => tr!("Kayıt servisi kapalı; ayarlar servis açılınca gönderilir", "The recording service is off; settings are sent when it starts").into(),
+                    Some(i) if i.gg => tr!("SteelSeries GG kapanınca gönderilecek", "Will be sent when SteelSeries GG closes").into(),
+                    Some(i) if !i.done.error.is_empty() => trf!("Gönderilemedi, yeniden denenecek: {}", "Could not send, will try again: {}", i.done.error),
+                    Some(i) if i.done.applied.as_ref() == Some(m) => tr!("Ayarlar farede", "The mouse has these settings").to_string(),
+                    Some(i) if i.battery.is_none() => tr!("Fare açılınca gönderilecek", "Will be sent when the mouse turns on").into(),
+                    _ => tr!("Gönderiliyor…", "Sending…").into(),
                 };
-                row(ui, "Fareyi RustMoment ayarlasın", &state, |ui| toggle(ui, &mut self.cfg.mouse.on));
+                row(ui, tr!("Fareyi RustMoments ayarlasın", "Let RustMoments set up the mouse"), &state, |ui| toggle(ui, &mut self.cfg.mouse.on));
                 if self.cfg.mouse.on && info.as_ref().is_some_and(|i| i.gg) {
-                    ui.colored_label(ORANGE, "SteelSeries GG açık ve fareye kendi ayarlarını yazıyor. Buradan yönetmek için saatin yanındaki simgesinden GG'yi kapat.");
+                    ui.colored_label(ORANGE, tr!("SteelSeries GG açık ve fareye kendi ayarlarını yazıyor. Buradan yönetmek için saatin yanındaki simgesinden GG'yi kapat.", "SteelSeries GG is running and writes its own settings. To manage the mouse here, quit GG from its icon next to the clock."));
                 }
             });
             let m = &mut self.cfg.mouse;
             card(ui, |ui| {
                 ui.label(strong("DPI", 16.0));
-                ui.label(dim("Tekerleğin arkasındaki DPI düğmesi bu kademeler arasında geçer. Farenin hafızasında kalır."));
+                ui.label(dim(tr!("Tekerleğin arkasındaki DPI düğmesi bu kademeler arasında geçer. Farenin hafızasında kalır.", "The DPI button behind the wheel switches between these levels. They stay in the mouse's memory.")));
                 let n = m.dpi.len();
                 let mut del = None;
                 for (i, d) in m.dpi.iter_mut().enumerate() {
-                    row(ui, &format!("{}. kademe", i + 1), "", |ui| {
-                        if n > 1 && icon_button(ui, ic::CLOSE, "Kaldır", true).clicked() {
+                    row(ui, &trf!("{}. kademe", "Level {}", i + 1), "", |ui| {
+                        if n > 1 && icon_button(ui, ic::CLOSE, tr!("Kaldır", "Remove"), true).clicked() {
                             del = Some(i);
                         }
                         amount(ui, d.to_string(), 60.0);
@@ -84,30 +84,30 @@ impl App {
                 if let Some(i) = del {
                     m.dpi.remove(i);
                 }
-                if n < DPI_LEVELS && button(ui, ic::ADD, "Kademe ekle", None, true).clicked() {
+                if n < DPI_LEVELS && button(ui, ic::ADD, tr!("Kademe ekle", "Add level"), None, true).clicked() {
                     let last = m.dpi.last().copied().unwrap_or(400);
                     m.dpi.push((last * 2).min(mouse::DPI_MAX));
                 }
             });
             card(ui, |ui| {
-                row(ui, "Polling hızı", "Farenin saniyede kaç kez konum bildirdiği; yüksek olan pili daha çabuk bitirir. Değişince fare bir iki saniye durur", |ui| segmented(ui, &mut m.polling, &[(1000, "1000 Hz"), (500, "500 Hz"), (250, "250 Hz"), (125, "125 Hz")]));
+                row(ui, tr!("Polling hızı", "Polling rate"), tr!("Farenin saniyede kaç kez konum bildirdiği; yüksek olan pili daha çabuk bitirir. Değişince fare bir iki saniye durur", "How often the mouse reports its position; higher uses more battery. The mouse pauses for a second or two when this changes"), |ui| segmented(ui, &mut m.polling, &[(1000, "1000 Hz"), (500, "500 Hz"), (250, "250 Hz"), (125, "125 Hz")]));
             });
             card(ui, |ui| {
-                ui.label(strong("Işık", 16.0));
-                row(ui, "Görünüm", if m.light == Light::Fixed { "Bu renkleri fare hatırlamaz; açılınca en geç yarım dakikada yeniden gönderilir" } else { "" }, |ui| segmented(ui, &mut m.light, &[(Light::Off, "Kapalı"), (Light::Fixed, "Sabit renk"), (Light::Rainbow, "Gökkuşağı")]));
+                ui.label(strong(tr!("Işık", "Lighting"), 16.0));
+                row(ui, tr!("Görünüm", "Style"), if m.light == Light::Fixed { tr!("Bu renkleri fare hatırlamaz; açılınca en geç yarım dakikada yeniden gönderilir", "The mouse does not remember these colors; they are sent again within half a minute of turning it on") } else { "" }, |ui| segmented(ui, &mut m.light, &[(Light::Off, tr!("Kapalı", "Off")), (Light::Fixed, tr!("Sabit renk", "Solid color")), (Light::Rainbow, tr!("Gökkuşağı", "Rainbow"))]));
                 reveal(ui, Id::new("fare-renk"), m.light == Light::Fixed, |ui| {
-                    for (t, c) in ["Üst", "Orta", "Alt"].iter().zip(&mut m.colors) {
+                    for (t, c) in tr!(["Üst", "Orta", "Alt"], ["Top", "Middle", "Bottom"]).iter().zip(&mut m.colors) {
                         ui.push_id(t, |ui| row(ui, t, "", |ui| swatches(ui, c)));
                     }
                     let first = m.colors[0];
-                    if m.colors.iter().any(|c| *c != first) && button(ui, ic::COLOR, "Hepsini üstteki renk yap", None, true).clicked() {
+                    if m.colors.iter().any(|c| *c != first) && button(ui, ic::COLOR, tr!("Hepsini üstteki renk yap", "Use the top color for all"), None, true).clicked() {
                         m.colors = [first; 3];
                     }
                 });
                 ui.separator();
-                row(ui, "Tıklayınca parla", "Her tıklamada ışık kısa süre bu renge döner", |ui| toggle(ui, &mut m.react));
+                row(ui, tr!("Tıklayınca parla", "Flash on click"), tr!("Her tıklamada ışık kısa süre bu renge döner", "The light briefly turns this color on every click"), |ui| toggle(ui, &mut m.react));
                 reveal(ui, Id::new("fare-tepki"), m.react, |ui| {
-                    row(ui, "Parlama rengi", "", |ui| swatches(ui, &mut m.react_color));
+                    row(ui, tr!("Parlama rengi", "Flash color"), "", |ui| swatches(ui, &mut m.react_color));
                 });
             });
         });

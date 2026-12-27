@@ -153,7 +153,7 @@ impl Dev {
                 Ok(h) => h,
                 Err(e) => {
                     let _ = CloseHandle(ev);
-                    return Err(format!("fare açılamadı: {e}"));
+                    return Err(format!("{}: {e}", tr!("fare açılamadı", "could not open the mouse")));
                 }
             };
             let mut d = Self { h, ev, out: 0, inp: 0, flag: if air { WIRELESS } else { 0 } };
@@ -163,7 +163,7 @@ impl Dev {
                 HidD_FreePreparsedData(p);
             }
             (d.out, d.inp) = (caps.OutputReportByteLength as usize, caps.InputReportByteLength as usize);
-            if d.out < 16 || d.inp < 3 { Err("fare beklenen arabirimi sunmuyor".into()) } else { Ok(d) }
+            if d.out < 16 || d.inp < 3 { Err(tr!("fare beklenen arabirimi sunmuyor", "the mouse does not offer the expected interface").into()) } else { Ok(d) }
         }
     }
 
@@ -197,7 +197,7 @@ impl Dev {
         unsafe {
             HidD_FlushQueue(self.h);
             let r = WriteFile(self.h, Some(&b), None, Some(&mut o));
-            self.finish(r, &o, Duration::from_millis(500)).map(|_| ()).ok_or_else(|| "fareye yazılamadı".into())
+            self.finish(r, &o, Duration::from_millis(500)).map(|_| ()).ok_or_else(|| tr!("fareye yazılamadı", "could not write to the mouse").into())
         }
     }
 
@@ -251,14 +251,14 @@ impl Dev {
                 let end = Instant::now() + RELINK;
                 while self.battery().is_none() {
                     if Instant::now() > end {
-                        return Err("polling hızı değişince fare geri bağlanmadı".into());
+                        return Err(tr!("polling hızı değişince fare geri bağlanmadı", "the mouse did not reconnect after the polling change").into());
                     }
                 }
             // Kabloda ayar komutlarının yanıtı yoktur
             } else if self.flag == 0 {
                 self.send(c)?;
             } else if self.ask(c)?.is_none() {
-                return Err("fare yanıt vermedi".into());
+                return Err(tr!("fare yanıt vermedi", "the mouse did not answer").into());
             }
             std::thread::sleep(GAP);
         }
@@ -269,7 +269,7 @@ impl Dev {
     fn save(&self) -> Res<()> {
         self.send(&[SAVE, 0])?;
         std::thread::sleep(Duration::from_millis(250));
-        self.battery().map(|_| ()).ok_or_else(|| "fare kaydederken kapandı".into())
+        self.battery().map(|_| ()).ok_or_else(|| tr!("fare kaydederken kapandı", "the mouse turned off while saving").into())
     }
 }
 

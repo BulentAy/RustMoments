@@ -51,12 +51,12 @@ impl Gpu {
                 None,
                 Some(&mut ctx),
             )
-            .ctx("D3D11 aygıtı açılamadı")?;
+            .ctx(tr!("D3D11 aygıtı açılamadı", "could not open the D3D11 device"))?;
             let (dev, ctx) = (dev.unwrap(), ctx.unwrap());
             let mt: ID3D11Multithread = dev.cast().ctx("ID3D11Multithread")?;
             let _ = mt.SetMultithreadProtected(true);
             let d: IDXGIDevice = dev.cast().ctx("IDXGIDevice")?;
-            let desc = d.GetAdapter().and_then(|a| a.GetDesc()).ctx("adaptör bilgisi")?;
+            let desc = d.GetAdapter().and_then(|a| a.GetDesc()).ctx(tr!("adaptör bilgisi", "adapter information"))?;
             Ok(Self { dev, ctx, luid: desc.AdapterLuid, name: crate::util::from_wide(&desc.Description) })
         }
     }
@@ -75,7 +75,7 @@ impl Gpu {
             MiscFlags: 0,
         };
         let mut t = None;
-        unsafe { self.dev.CreateTexture2D(&desc, None, Some(&mut t)).ctx("doku oluşturulamadı")? };
+        unsafe { self.dev.CreateTexture2D(&desc, None, Some(&mut t)).ctx(tr!("doku oluşturulamadı", "could not create a texture"))? };
         Ok(t.unwrap())
     }
 
@@ -137,8 +137,8 @@ impl Converter {
                 OutputHeight: out_size.1,
                 Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
             };
-            let en = vdev.CreateVideoProcessorEnumerator(&desc).ctx("video işlemci")?;
-            let vp = vdev.CreateVideoProcessor(&en, 0).ctx("video işlemci")?;
+            let en = vdev.CreateVideoProcessorEnumerator(&desc).ctx(tr!("video işlemci", "video processor"))?;
+            let vp = vdev.CreateVideoProcessor(&en, 0).ctx(tr!("video işlemci", "video processor"))?;
             vctx.VideoProcessorSetStreamFrameFormat(&vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
             // Sürücünün "görüntü iyileştirme" filtreleri kaydın renklerini değiştirmesin.
             vctx.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
@@ -160,7 +160,7 @@ impl Converter {
                         Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: in_sub } },
                     };
                     let mut v = None;
-                    self.vdev.CreateVideoProcessorInputView(input, &self.en, &d, Some(&mut v)).ctx("giriş görünümü")?;
+                    self.vdev.CreateVideoProcessorInputView(input, &self.en, &d, Some(&mut v)).ctx(tr!("giriş görünümü", "input view"))?;
                     let v = v.unwrap();
                     if self.ins.len() >= 24 {
                         self.ins.remove(0);
@@ -189,7 +189,7 @@ impl Converter {
                         }
                     };
                     let mut v = None;
-                    self.vdev.CreateVideoProcessorOutputView(out, &self.en, &d, Some(&mut v)).ctx("çıkış görünümü")?;
+                    self.vdev.CreateVideoProcessorOutputView(out, &self.en, &d, Some(&mut v)).ctx(tr!("çıkış görünümü", "output view"))?;
                     let v = v.unwrap();
                     if self.outs.len() >= 24 {
                         self.outs.remove(0);
@@ -224,7 +224,7 @@ pub fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Res<ID3DBlob> {
     unsafe {
         let (mut b, mut err) = (None, None);
         let r = D3DCompile(src.as_ptr() as _, src.len(), PCSTR::null(), None, None, entry, target, 0, 0, &mut b, Some(&mut err));
-        r.map_err(|e| format!("gölgelendirici: {e} {}", err.map(|b: ID3DBlob| String::from_utf8_lossy(bytes(&b)).into_owned()).unwrap_or_default()))?;
+        r.map_err(|e| trf!("gölgelendirici: {e} {}", "shader: {e} {}", err.map(|b: ID3DBlob| String::from_utf8_lossy(bytes(&b)).into_owned()).unwrap_or_default()))?;
         Ok(b.unwrap())
     }
 }
@@ -234,6 +234,6 @@ pub unsafe fn bytes(b: &ID3DBlob) -> &[u8] {
 
 pub fn srv(gpu: &Gpu, t: &ID3D11Texture2D) -> Res<ID3D11ShaderResourceView> {
     let mut v = None;
-    unsafe { gpu.dev.CreateShaderResourceView(t, None, Some(&mut v)).ctx("doku")? };
+    unsafe { gpu.dev.CreateShaderResourceView(t, None, Some(&mut v)).ctx(tr!("doku", "texture"))? };
     Ok(v.unwrap())
 }

@@ -41,18 +41,25 @@ impl Live {
     }
 }
 
-/// Tepkiden kendiliğinden alınan kliplerin ad eki; galeri onları bundan tanır
-pub const AUTO: &str = " tepki";
-
+/// Tepkiden kendiliğinden alınan kliplerin ad eki (iki dilde); galeri onları bundan tanır
+pub const AUTO: [&str; 2] = [" tepki", " reaction"];
 /// Uzatılmış kopyanın adına eklenir
 pub const WIDE: &str = " (16x9)";
+/// Uzun kayıtların ad eki
+const LONG: [&str; 2] = [" kayıt", " recording"];
+
+/// Tuşla başlatılıp durdurulan uzun kayıt mı
+pub fn is_long(stem: &str) -> bool {
+    LONG.iter().any(|x| stem.ends_with(x))
+}
 
 /// Klip tepkiden mi alındı (yeniden adlandırılan klip artık kullanıcınındır)
 pub fn is_auto(stem: &str) -> bool {
     // Aynı saniyede ikinci klip: "… tepki (2)"
     let s = stem.rsplit_once(" (").filter(|x| x.1.strip_suffix(')').is_some_and(|n| n.parse::<u32>().is_ok())).map_or(stem, |x| x.0);
     // 16:9'a uzatılmış kopya da otomatik kliptir
-    s.strip_suffix(WIDE).unwrap_or(s).ends_with(AUTO)
+    let s = s.strip_suffix(WIDE).unwrap_or(s);
+    AUTO.iter().any(|x| s.ends_with(x))
 }
 
 #[derive(Default)]
@@ -76,8 +83,14 @@ pub struct Sink {
     size: (u32, u32),
     params: Vec<Vec<u8>>,
     audio_names: Vec<String>,
-    file: Option<(Muxer, bool)>,
+    file: Option<Out>,
     file_error: Option<String>,
+}
+
+/// Süren uzun kayıt; henüz görüntü yoksa dosya ilk tam kareyi bekler
+enum Out {
+    Waiting(PathBuf),
+    Open(Muxer),
 }
 
 impl Sink {
@@ -89,27 +102,54 @@ impl Sink {
         if self.params.is_empty() && !params.is_empty() {
             self.params = params.to_vec();
         }
-        if let Some((m, started)) = &mut self.file {
-            if key && !*started {
-                m.set_params(0, params);
-                *started = true;
+        if let Some(Out::Waiting(p)) = self.file.as_ref().filter(|_| key) {
+            match Muxer::create(p, self.tracks(), 0) {
+                Ok(m) => self.file = Some(Out::Open(m)),
+                Err(e) => (self.file, self.file_error) = (None, Some(e)),
             }
-            if *started {
-                if let Err(e) = m.sample(0, data, pts, dur, key) {
-                    self.file_error = Some(e);
-                }
+        }
+        if let Some(Out::Open(m)) = &mut self.file {
+            if let Err(e) = m.sample(0, data, pts, dur, key) {
+                self.file_error = Some(e);
             }
         }
         self.ring.push(0, key, pts, dur as u32, data)
     }
 
     pub fn audio(&mut self, track: usize, data: &mut [u8], pts: i64) -> Res<()> {
-        if let Some((m, true)) = &mut self.file {
+        if let Some(Out::Open(m)) = &mut self.file {
             if let Err(e) = m.sample(track, data, pts, super::aac::FRAME_100NS, true) {
                 self.file_error = Some(e);
             }
         }
         self.ring.push(track as u8, true, pts, super::aac::FRAME_100NS as u32, data)
+    }
+
+    /// Uzun kaydı başlatır. Tampondaki son tam kareden başlar; sıradakini beklemek, duran
+    /// görüntüde saniyeler sürebilir ve o sırada durdurulan kayıt boş kalırdı.
+    fn open(&mut self, path: PathBuf) -> Res<()> {
+        self.file_error = None;
+        let pkts = self.ring.select(0, i64::MAX);
+        let Some(first) = pkts.iter().position(|p| p.track == 0) else {
+            self.file = Some(Out::Waiting(path));
+            return Ok(());
+        };
+        let mut m = Muxer::create(&path, self.tracks(), 0)?;
+        let mut buf = vec![];
+        // İlk video anahtar karesi sıfır noktasını belirler
+        for p in std::iter::once(&pkts[first]).chain(pkts[..first].iter()).chain(pkts[first + 1..].iter()) {
+            self.ring.data.read(p, &mut buf)?;
+            m.sample(p.track as usize, &buf, p.pts, p.dur as i64, p.key)?;
+        }
+        self.file = Some(Out::Open(m));
+        Ok(())
+    }
+
+    fn close(&mut self) -> Option<Res<PathBuf>> {
+        Some(match self.file.take()? {
+            Out::Open(m) => m.finish(),
+            Out::Waiting(_) => Err(tr!("görüntü alınamadı", "no picture was captured").into()),
+        })
     }
 
     fn tracks(&self) -> Vec<TrackDesc> {
@@ -174,7 +214,7 @@ impl Engine {
                         }
                         s.ended.store(true, Ordering::Release);
                     })
-                    .ctx("iş parçacığı")?,
+                    .ctx(tr!("iş parçacığı", "thread"))?,
             );
         }
         if !srcs.is_empty() {
@@ -190,7 +230,7 @@ impl Engine {
                             *s.error.lock().unwrap() = e;
                         }
                     })
-                    .ctx("iş parçacığı")?,
+                    .ctx(tr!("iş parçacığı", "thread"))?,
             );
         }
         log(&format!("kayıt motoru başladı: {target:?}"));
@@ -204,7 +244,7 @@ impl Engine {
     fn new_path(&self, suffix: &str) -> Res<PathBuf> {
         let name = sanitize(&self.target.name);
         let dir = self.clips_dir.join(&name);
-        std::fs::create_dir_all(&dir).ctx("klip klasörü oluşturulamadı")?;
+        std::fs::create_dir_all(&dir).ctx(tr!("klip klasörü oluşturulamadı", "could not create the clip folder"))?;
         Ok(unique_path(&dir, &format!("{name} {}{suffix}", timestamp()), "mp4"))
     }
 
@@ -212,7 +252,7 @@ impl Engine {
     pub fn save_clip(&self, secs: u32, auto: bool, done: impl FnOnce(Res<PathBuf>) + Send + 'static) {
         let end = now_100ns();
         let sink = self.sink.clone();
-        let path = self.new_path(if auto { AUTO } else { "" });
+        let path = self.new_path(if auto { tr!(AUTO[0], AUTO[1]) } else { "" });
         std::thread::spawn(move || {
             let go = || -> Res<PathBuf> {
                 let path = path?;
@@ -223,7 +263,7 @@ impl Engine {
                     (s.ring.select(secs as i64 * 10_000_000, end), s.ring.data.clone(), s.tracks())
                 };
                 if pkts.is_empty() {
-                    return Err("tamponda henüz görüntü yok".into());
+                    return Err(tr!("tamponda henüz görüntü yok", "nothing has been captured yet").into());
                 }
                 let mut m = Muxer::create(&path, tracks, pkts.len())?;
                 let mut buf = vec![];
@@ -248,19 +288,20 @@ impl Engine {
     }
 
     pub fn start_record(&mut self) -> Res<()> {
-        let p = self.new_path(" kayıt")?;
-        let mut s = self.sink.lock().unwrap();
-        let t = s.tracks();
-        s.file = Some((Muxer::create(&p, t, 0)?, false));
-        s.file_error = None;
+        let p = self.new_path(tr!(LONG[0], LONG[1]))?;
+        self.sink.lock().unwrap().open(p)?;
         self.rec_since = Some(now_100ns());
         Ok(())
     }
 
     pub fn stop_record(&mut self) -> Option<Res<PathBuf>> {
         self.rec_since = None;
-        let f = self.sink.lock().unwrap().file.take();
-        f.map(|(m, _)| m.finish())
+        self.sink.lock().unwrap().close()
+    }
+
+    /// Kayıt başladı ama daha hiç görüntü gelmedi (motor yeni açılıyor)
+    pub fn waiting(&self) -> bool {
+        matches!(self.sink.lock().unwrap().file, Some(Out::Waiting(_)))
     }
 }
 
@@ -274,5 +315,50 @@ impl Drop for Engine {
             let _ = t.join();
         }
         log("kayıt motoru durdu");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sink() -> Sink {
+        let ring = Ring::new(1 << 20, i64::MAX / 4, true).unwrap();
+        Sink { ring, codec: Codec::H264, size: (0, 0), params: vec![], audio_names: vec!["Ses".into()], file: None, file_error: None }
+    }
+    const HEAD: [&[u8]; 2] = [&[0x67, 0x64, 0, 0x2A, 0xAC], &[0x68, 0xEE, 0x3C, 0x80]];
+    fn feed(s: &mut Sink, from: i64, n: i64) {
+        let head = HEAD.map(|h| h.to_vec());
+        for i in from..from + n {
+            s.video(&mut [i as u8; 64], i * 1_000_000, 166_667, i % 30 == 0, &head).unwrap();
+            s.audio(1, &mut [7; 16], i * 1_000_000).unwrap();
+        }
+    }
+
+    #[test]
+    fn short_recording_is_never_empty() {
+        let dir = std::env::temp_dir().join(format!("rm-kayit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Tam kareden 1,5 sn sonra başlatılıp hemen durdurulan kayıt
+        let mut s = sink();
+        s.set_size(1920, 1080);
+        feed(&mut s, 0, 45);
+        s.open(dir.join("a.mp4")).unwrap();
+        feed(&mut s, 45, 2);
+        let i = crate::media::mp4::probe(&s.close().unwrap().unwrap()).unwrap();
+        assert!((1.6..1.8).contains(&i.duration), "{}", i.duration);
+        // Motor daha açılırken başlatılan kayıt ilk kareyi ve gerçek boyutu bekler
+        let mut s = sink();
+        s.open(dir.join("b.mp4")).unwrap();
+        assert!(matches!(s.file, Some(Out::Waiting(_))));
+        s.set_size(1280, 720);
+        feed(&mut s, 30, 10);
+        let p = s.close().unwrap().unwrap();
+        let i = crate::media::mp4::probe(&p).unwrap();
+        assert_eq!((i.width, i.height), (1280, 720));
+        // Hiç görüntü gelmediyse dosya bırakmadan nedenini söyler
+        let mut s = sink();
+        s.open(dir.join("c.mp4")).unwrap();
+        assert!(s.close().unwrap().is_err() && !dir.join("c.mp4").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

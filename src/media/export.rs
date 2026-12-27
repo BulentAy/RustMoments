@@ -1,8 +1,10 @@
 //! Düzenleme modeli ve GPU üzerinde dışa aktarma.
-use super::decode::{AudioReader, VideoReader};
+use super::decode::VideoReader;
 use super::mp4::{Info, Kind, Muxer, TrackDesc};
 use super::image::{load_scaled, Image};
+use super::sfx::{Mixer, Sound};
 use super::text;
+use super::voice::{Track, Voice};
 use crate::config::Codec;
 use crate::discord::Progress;
 use crate::engine::aac::{Aac, FRAME, FRAME_100NS};
@@ -28,8 +30,16 @@ pub enum Aspect {
     Square,
 }
 impl Aspect {
-    pub const ALL: [(Aspect, &'static str); 5] =
-        [(Aspect::Original, "Orijinal"), (Aspect::Wide, "16:9"), (Aspect::Vertical, "9:16"), (Aspect::Portrait, "4:5"), (Aspect::Square, "1:1")];
+    pub const ALL: [Aspect; 5] = [Aspect::Original, Aspect::Wide, Aspect::Vertical, Aspect::Portrait, Aspect::Square];
+    pub fn label(self) -> &'static str {
+        match self {
+            Aspect::Original => tr!("Orijinal", "Original"),
+            Aspect::Wide => "16:9",
+            Aspect::Vertical => "9:16",
+            Aspect::Portrait => "4:5",
+            Aspect::Square => "1:1",
+        }
+    }
     fn ratio(self) -> Option<f64> {
         match self {
             Aspect::Original => None,
@@ -41,7 +51,7 @@ impl Aspect {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextItem {
     pub text: String,
     pub font: usize,
@@ -53,9 +63,37 @@ pub struct TextItem {
     pub color: [u8; 3],
     pub outline: bool,
     pub boxed: bool,
+    /// Büyük harfle yazılır (meme yazısı)
+    #[serde(default)]
+    pub caps: bool,
     /// Kaynak zamanı (sn)
     pub start: f64,
     pub end: f64,
+}
+
+impl TextItem {
+    pub fn shown(&self) -> std::borrow::Cow<'_, str> {
+        if self.caps { text::upper(&self.text).into() } else { (&self.text).into() }
+    }
+
+    /// `w` x `h` karesine basılacak görüntüsü. Sığmayan yazı küçülür; meme yazısı karenin yarısını geçmez.
+    pub fn image(&self, w: f32, h: f32) -> Res<Image> {
+        let most = h * if self.caps { 0.5 } else { 0.98 };
+        let mut px = (self.size * h).max(4.0);
+        loop {
+            let i = text::raster(&self.shown(), text::FONTS[self.font.min(text::FONTS.len() - 1)], px, self.color, self.outline, self.boxed, w * 0.94)?;
+            if i.h as f32 <= most || px < 8.0 {
+                return Ok(i);
+            }
+            px *= 0.88;
+        }
+    }
+
+    /// `w` x `h` boyutundaki (kareye oranla) yazının merkezi; sığıyorsa kareden taşmaz
+    pub fn center(&self, w: f32, h: f32) -> (f32, f32) {
+        let fit = |v: f32, s: f32| if s <= 1.0 { v.clamp(s / 2.0, 1.0 - s / 2.0) } else { v };
+        (fit(self.x, w), fit(self.y, h))
+    }
 }
 
 /// Videonun bir yerini örten resim ya da düz renk kutu
@@ -107,7 +145,7 @@ impl Cover {
 
     fn pixels(&self, size: Option<(u32, u32)>) -> Res<Image> {
         match &self.image {
-            Some(p) => load_scaled(Path::new(p), size).map_err(|e| format!("Klibe eklenen resim açılamadı, silip yeniden ekle ({e})")),
+            Some(p) => load_scaled(Path::new(p), size).map_err(|e| trf!("Klibe eklenen resim açılamadı, silip yeniden ekle ({e})", "Could not open a picture added to the clip; delete it and add it again ({e})")),
             None => {
                 let (w, h) = size.unwrap_or((1, 1));
                 Ok(Image { w, h, bgra: [self.color[2], self.color[1], self.color[0], 255].repeat(w as usize * h as usize) })
@@ -138,6 +176,9 @@ impl Cover {
     }
 }
 
+/// Kaydedilen videoda ses efektlerinin kanalı
+pub const EFFECTS: &str = "Efekt";
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct AudioTrack {
     /// Dosyadaki ses kanalı sırası
@@ -145,6 +186,7 @@ pub struct AudioTrack {
     pub name: String,
     pub volume: f32,
     pub muted: bool,
+    pub voice: Voice,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -154,6 +196,7 @@ pub struct Edit {
     pub audio: Vec<AudioTrack>,
     pub texts: Vec<TextItem>,
     pub covers: Vec<Cover>,
+    pub sounds: Vec<Sound>,
     pub aspect: Aspect,
     /// Kırpma penceresinin yatay/dikey konumu 0..1
     pub crop_pos: f32,
@@ -171,9 +214,9 @@ impl Edit {
             .iter()
             .enumerate()
             .filter(|(n, _)| if mixed { *n > 0 } else { all || *n == 0 })
-            .map(|(index, name)| AudioTrack { index, name: if name.is_empty() || name.contains("Handler") { "Ses".into() } else { name.clone() }, volume: 1.0, muted: false })
+            .map(|(index, name)| AudioTrack { index, name: if name.is_empty() || name.contains("Handler") { "Ses".into() } else { name.clone() }, volume: 1.0, muted: false, voice: Voice::Normal })
             .collect();
-        Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], covers: vec![], aspect: Aspect::Original, crop_pos: 0.5, stretch: false }
+        Self { segments: vec![(0.0, i.duration)], audio, texts: vec![], covers: vec![], sounds: vec![], aspect: Aspect::Original, crop_pos: 0.5, stretch: false }
     }
 
     /// Kareye basılacak resim, kutu ya da metin var
@@ -185,15 +228,24 @@ impl Edit {
         self.segments.iter().map(|s| s.1 - s.0).sum()
     }
 
-    /// Zaman çizelgesindeki öğenin aralığı: önce metinler, ardından resim ve kutular
+    /// Zaman çizelgesindeki öğenin aralığı: önce metinler, ardından resim ve kutular, sonra ses efektleri
     pub fn span(&mut self, i: usize) -> (&mut f64, &mut f64) {
         let n = self.texts.len();
         if i < n {
             let t = &mut self.texts[i];
             (&mut t.start, &mut t.end)
         } else {
-            let c = &mut self.covers[i - n];
-            (&mut c.start, &mut c.end)
+            let k = i - n;
+            match k.checked_sub(self.covers.len()) {
+                None => {
+                    let c = &mut self.covers[k];
+                    (&mut c.start, &mut c.end)
+                }
+                Some(s) => {
+                    let s = &mut self.sounds[s];
+                    (&mut s.start, &mut s.end)
+                }
+            }
         }
     }
 
@@ -328,9 +380,10 @@ impl Overlay {
                 items.push((bitmap(&v.pixels(None)?)?, r, s.0, s.1));
             }
             for t in e.texts.iter().filter(|t| !t.text.trim().is_empty()) {
-                let i = text::raster(&t.text, text::FONTS[t.font.min(text::FONTS.len() - 1)], t.size * out.1 as f32, t.color, t.outline, t.boxed)?;
+                let i = t.image(out.0 as f32, out.1 as f32)?;
                 let b = bitmap(&i)?;
-                let (x, y) = ((t.x * out.0 as f32 - i.w as f32 / 2.0).round(), (t.y * out.1 as f32 - i.h as f32 / 2.0).round());
+                let c = t.center(i.w as f32 / out.0 as f32, i.h as f32 / out.1 as f32);
+                let (x, y) = ((c.0 * out.0 as f32 - i.w as f32 / 2.0).round(), (c.1 * out.1 as f32 - i.h as f32 / 2.0).round());
                 items.push((b, D2D_RECT_F { left: x, top: y, right: x + i.w as f32, bottom: y + i.h as f32 }, t.start, t.end));
             }
             Ok(Self { dc, items, target })
@@ -350,7 +403,8 @@ impl Overlay {
 }
 
 struct AudioOut<'a> {
-    readers: Vec<(AudioReader, f32)>,
+    readers: Vec<Track>,
+    sounds: Option<Mixer>,
     enc: Aac,
     acc: Vec<f32>,
     /// Çıkıştaki toplam örnek
@@ -369,15 +423,15 @@ impl AudioOut<'_> {
             let (s, e) = ((s * 48000.0).round() as i64, (e * 48000.0).round() as i64);
             if self.pos == 0 {
                 for r in &mut self.readers {
-                    r.0.seek(s as f64 / 48000.0)?;
+                    r.seek(s as f64 / 48000.0)?;
                 }
             }
             let k = (e - s - self.pos).min(1024).max(0) as usize;
             if k > 0 {
                 let at = self.acc.len();
                 self.acc.resize(at + k * 2, 0.0);
-                for (r, g) in &mut self.readers {
-                    r.mix(s + self.pos, &mut self.acc[at..], *g)?;
+                for r in &mut self.readers {
+                    r.mix(s + self.pos, &mut self.acc[at..])?;
                 }
                 // Kesme noktalarında tıkırtı olmasın: 3 ms geçiş
                 for i in 0..k {
@@ -387,6 +441,10 @@ impl AudioOut<'_> {
                         self.acc[at + i * 2] *= g;
                         self.acc[at + i * 2 + 1] *= g;
                     }
+                }
+                // Efektler kesimlerin üstünden kesintisiz sürer
+                if let Some(m) = &mut self.sounds {
+                    m.mix(&mut self.acc[at..]);
                 }
                 self.pos += k as i64;
                 self.n += k as i64;
@@ -410,14 +468,14 @@ pub fn export(src: &Path, dst: &Path, e: &Edit, o: &Opts, pr: &Progress) -> Res<
     let mut o = *o;
     let info = super::mp4::probe(src)?;
     if e.duration() < 0.05 {
-        return Err("Zaman çizelgesi boş".into());
+        return Err(tr!("Zaman çizelgesi boş", "The timeline is empty").into());
     }
     let limit = o.limit;
     for _ in 0..4 {
         let p = plan(e, &info, &o);
         log(&format!("dışa aktarma {:?} @{} {} kbps", p.out, p.fps, p.bitrate / 1000));
         run(src, dst, e, &info, &p, &o, pr)?;
-        let size = std::fs::metadata(dst).ctx("çıktı")?.len();
+        let size = std::fs::metadata(dst).ctx(tr!("çıktı", "output"))?.len();
         match limit {
             Some(l) if size > l => {
                 log(&format!("{size} > {l}, daha düşük bitrate ile yeniden"));
@@ -427,7 +485,7 @@ pub fn export(src: &Path, dst: &Path, e: &Edit, o: &Opts, pr: &Progress) -> Res<
         }
     }
     let _ = std::fs::remove_file(dst);
-    Err("Klip seçilen boyut sınırına sığmıyor; kısaltmayı deneyin".into())
+    Err(tr!("Klip seçilen boyut sınırına sığmıyor; kısaltmayı deneyin", "The clip does not fit in the chosen size limit; try making it shorter").into())
 }
 
 fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &Progress) -> Res<()> {
@@ -439,19 +497,24 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
 
     let on: Vec<_> = e.audio.iter().filter(|a| !a.muted && a.volume > 0.001).collect();
     // Oynatıcıların çaldığı ilk kanal karışım; istenirse ardından tek tek kanallar
-    let mut groups: Vec<(&str, Vec<_>)> = vec![];
+    let mut groups: Vec<(&str, Vec<_>, bool)> = vec![];
+    let sounds = !Mixer::new(&e.sounds, &e.segments, &e.segments)?.is_empty();
     if on.len() > 1 && o.stems {
-        groups.push((MIX, on.clone()));
-        groups.extend(on.iter().map(|a| (a.name.as_str(), vec![*a])));
-    } else if !on.is_empty() {
+        groups.push((MIX, on.clone(), sounds));
+        groups.extend(on.iter().map(|a| (a.name.as_str(), vec![*a], false)));
+        if sounds {
+            groups.push((EFFECTS, vec![], true));
+        }
+    } else if sounds || !on.is_empty() {
         // Adı korunur: kopyanın ses ayarı kanalı adıyla bulur
-        let name = if o.stems { on[0].name.as_str() } else { "Ses" };
-        groups.push((name, on));
+        let name = on.first().filter(|_| o.stems).map_or("Ses", |a| a.name.as_str());
+        groups.push((name, on, sounds));
     }
     let mut audio = vec![];
-    for (_, g) in &groups {
-        let readers = g.iter().map(|a| Ok((AudioReader::open(src, a.index)?, a.volume))).collect::<Res<Vec<_>>>()?;
-        audio.push(AudioOut { readers, enc: Aac::new(p.audio_bitrate)?, acc: vec![], n: 0, pos: 0, segs: &e.segments, seg: 0 });
+    for (_, g, fx) in &groups {
+        let readers = g.iter().map(|a| Track::open(src, a.index, a.volume, a.voice)).collect::<Res<Vec<_>>>()?;
+        let sounds = if *fx { Some(Mixer::new(&e.sounds, &e.segments, &e.segments)?) } else { None };
+        audio.push(AudioOut { readers, sounds, enc: Aac::new(p.audio_bitrate)?, acc: vec![], n: 0, pos: 0, segs: &e.segments, seg: 0 });
     }
 
     let total = e.duration();
@@ -487,10 +550,17 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
     for &(s, end) in &e.segments {
         rd.seek(s)?;
         let len = end - s;
-        while let Some(f) = rd.next()? {
+        let (mut before, mut later) = (None, None);
+        while let Some(mut f) = if later.is_some() { later.take() } else { rd.next()? } {
             pr.check()?;
             if f.pts < s - step * 0.5 {
+                before = Some(f);
                 continue;
+            }
+            // Duran görüntüde kareler seyrek: kesim araya denk geldiyse o an ekranda olan kareyle başla
+            if let Some(mut b) = before.take().filter(|_| f.pts > s + step * 1.5) {
+                b.pts = s;
+                later = Some(std::mem::replace(&mut f, b));
             }
             if f.pts >= end - step * 0.25 {
                 break;
@@ -562,7 +632,7 @@ fn run(src: &Path, dst: &Path, e: &Edit, info: &Info, p: &Plan, o: &Opts, pr: &P
     log(&format!("dışa aktarıldı: kare ve ses paketleri {n:?} | {}", enc.name));
     // Sessiz bir dosya bırakmaktansa haber ver
     if total > 0.5 && n.contains(&0) {
-        return Err("Klibin sesi yazılamadı".into());
+        return Err(tr!("Klibin sesi yazılamadı", "Could not write the clip's audio").into());
     }
     mux.finish()?;
     pr.set(1.0);

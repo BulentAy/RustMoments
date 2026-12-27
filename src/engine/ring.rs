@@ -36,11 +36,11 @@ impl Blocks {
         while !buf.is_empty() {
             let (b, at) = (off / BLOCK, (off % BLOCK) as usize);
             let n = (BLOCK as usize - at).min(buf.len());
-            let Some(i) = b.checked_sub(self.first) else { return Err(LATE.into()) };
+            let Some(i) = b.checked_sub(self.first) else { return late() };
             while write && self.q.len() as u64 <= i {
                 self.q.push_back(vec![0; BLOCK as usize].into_boxed_slice());
             }
-            let Some(s) = self.q.get_mut(i as usize).map(|s| &mut s[at..at + n]) else { return Err(LATE.into()) };
+            let Some(s) = self.q.get_mut(i as usize).map(|s| &mut s[at..at + n]) else { return late() };
             let (a, rest) = buf.split_at_mut(n);
             if write { s.copy_from_slice(a) } else { a.copy_from_slice(s) }
             (off, buf) = (off + n as u64, rest);
@@ -56,7 +56,9 @@ impl Blocks {
     }
 }
 
-const LATE: &str = "disk çok yavaş: klip kaydedilirken tampon doldu";
+fn late<T>() -> Res<T> {
+    Err(tr!("disk çok yavaş: klip kaydedilirken tampon doldu", "the disk is too slow; the buffer filled up").into())
+}
 
 pub struct Data {
     store: Store,
@@ -78,10 +80,10 @@ impl Data {
             while done < part.len() {
                 let at = p + done as u64;
                 done += if write {
-                    f.seek_write(&part[done..], at).ctx("tampon yazılamadı (disk dolu olabilir)")?
+                    f.seek_write(&part[done..], at).ctx(tr!("tampon yazılamadı (disk dolu olabilir)", "could not write the buffer (the disk may be full)"))?
                 } else {
-                    match f.seek_read(&mut part[done..], at).ctx("tampon okunamadı")? {
-                        0 => return Err("tampon beklenmedik şekilde bitti".into()),
+                    match f.seek_read(&mut part[done..], at).ctx(tr!("tampon okunamadı", "could not read the buffer"))? {
+                        0 => return Err(tr!("tampon beklenmedik şekilde bitti", "the buffer ended unexpectedly").into()),
                         n => n,
                     }
                 };
@@ -95,7 +97,7 @@ impl Data {
         out.resize(m.len as usize, 0);
         self.rw(m.off, out, false)?;
         if self.head.load(Ordering::SeqCst) > m.off + self.cap {
-            return Err(LATE.into());
+            return late();
         }
         Ok(())
     }
@@ -117,7 +119,7 @@ impl Ring {
             const DELETE_ON_CLOSE: u32 = 0x0400_0000;
             let p = crate::util::cache_dir().join(format!("replay-{}.tmp", std::process::id()));
             Store::Disk(
-                std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).custom_flags(DELETE_ON_CLOSE).open(p).ctx("replay tamponu açılamadı")?,
+                std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).custom_flags(DELETE_ON_CLOSE).open(p).ctx(tr!("replay tamponu açılamadı", "could not open the replay buffer"))?,
             )
         };
         Ok(Self { data: Arc::new(Data { store, cap, head: AtomicU64::new(0) }), pkts: VecDeque::new(), keep })

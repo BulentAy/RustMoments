@@ -2,15 +2,17 @@
 use crate::util::from_wide;
 use std::sync::atomic::{fence, AtomicU32, Ordering};
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
+use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
 
-/// Taşınabilir/test kopyası (`RUSTMOMENT_HOME`), kurulu olanla karışmasın diye ayrı adlar kullanır.
+/// Test kopyası, kurulu olanla karışmasın diye ayrı adlar kullanır. Adlar program RustMoment iken kondu ve
+/// öyle kalmalı: yeni sürüm, açık duran eskisini bunlarla bulup kapatır.
 fn name(s: &str) -> HSTRING {
-    if std::env::var_os("RUSTMOMENT_HOME").is_some() { format!("{s}2").into() } else { s.into() }
+    if crate::util::isolated() { format!("{s}2").into() } else { s.into() }
 }
 pub fn daemon_class() -> HSTRING {
     name("RustMomentDaemon")
@@ -183,6 +185,24 @@ impl Drop for Shared {
             let _ = CloseHandle(self.h);
         }
     }
+}
+
+/// Aynı işi yapan ikinci süreci engeller. Pencere aramak yetmez: art arda iki açılışta ilkinin penceresi henüz yoktur.
+/// `seen`: diğer süreç hazır. Yalnız kalındıysa `true`; kilit süreç kapanana dek bırakılmaz.
+pub fn alone(what: &str, seen: impl Fn() -> bool) -> bool {
+    unsafe {
+        let Ok(m) = CreateMutexW(None, false, &name(&format!("Local\\RustMoment{what}"))) else { return !seen() };
+        for _ in 0..150 {
+            if matches!(WaitForSingleObject(m, 100), WAIT_OBJECT_0 | WAIT_ABANDONED) {
+                break;
+            }
+            if seen() {
+                return false;
+            }
+        }
+    }
+    // Kilidi tanımayan eski sürüm de açık olabilir
+    !seen()
 }
 
 pub fn daemon_window() -> Option<HWND> {
