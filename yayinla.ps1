@@ -6,8 +6,10 @@ Set-Location $PSScriptRoot
 $repo = 'BulentAy/RustMoments'
 $v = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if (!$v) { throw 'Cargo.toml içinde sürüm bulunamadı' }
+# Asıl deponun etiketleriyle karışmasın
+$etiket = "v$v-fork"
 if (git status --porcelain) { throw 'Önce değişiklikleri commit et' }
-if (gh release list --repo $repo --json tagName --jq '.[].tagName' | Where-Object { $_ -eq "v$v" }) { throw "v$v zaten yayımlanmış; Cargo.toml'daki sürümü yükselt" }
+if (gh release list --repo $repo --json tagName --jq '.[].tagName' | Where-Object { $_ -eq $etiket }) { throw "v$v zaten yayımlanmış; Cargo.toml'daki sürümü yükselt" }
 cargo test --lib
 if ($LASTEXITCODE) { throw 'Testler geçmedi' }
 & "$PSScriptRoot\paketle.ps1"
@@ -26,7 +28,7 @@ New-Item -ItemType Directory -Force $eski | Out-Null
 Copy-Item RustMoments.exe "$eski\RustMoment.exe"
 Copy-Item RustMoments-Setup.exe "$eski\RustMoment-Setup.exe"
 # Dosyalar eksiksiz yüklenene dek taslak kalır; yarım sürüm kimseye gitmez
-gh release create "v$v" --repo $repo --target (git rev-parse HEAD) --title "RustMoments $v" --notes $Notlar --draft RustMoments-Setup.exe RustMoments.exe target\surum.json "$eski\RustMoment.exe" "$eski\RustMoment-Setup.exe"
+gh release create $etiket --repo $repo --target (git rev-parse HEAD) --title "RustMoments $v" --notes $Notlar --draft RustMoments-Setup.exe RustMoments.exe target\surum.json "$eski\RustMoment.exe" "$eski\RustMoment-Setup.exe"
 if ($LASTEXITCODE) { throw 'Sürüm yüklenemedi' }
-gh release edit "v$v" --repo $repo --draft=false --latest
+gh release edit $etiket --repo $repo --draft=false --latest
 if ($LASTEXITCODE) { throw 'Sürüm yayımlanamadı' }

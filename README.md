@@ -7,11 +7,11 @@
 **A lightweight game clip recorder for Windows, written in Rust.**<br>
 Play as usual, press a key when something great happens, and the last moments are already saved.
 
-[![Latest release](https://img.shields.io/github/v/release/LeBlach/RustMoments?style=flat-square&color=E11D37&label=release)](https://github.com/LeBlach/RustMoments/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/BulentAy/RustMoments?style=flat-square&color=E11D37&label=release)](https://github.com/BulentAy/RustMoments/releases/latest)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-2b2d31?style=flat-square)
 ![Made with Rust](https://img.shields.io/badge/made%20with-Rust-2b2d31?style=flat-square)
 
-### [Download for Windows](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoments-Setup.exe)
+### [Download for Windows](https://github.com/BulentAy/RustMoments/releases/latest/download/RustMoments-Setup.exe)
 
 [Features](#features) · [Getting started](#getting-started) · [Shortcuts](#shortcuts) · [FAQ](#faq) · [Building](#building-from-source)
 
@@ -23,7 +23,7 @@ Play as usual, press a key when something great happens, and the last moments ar
 
 ## This fork
 
-A fork of [LeBlach/RustMoments](https://github.com/LeBlach/RustMoments) with a few additions. The download links on this page lead to the original, which does not have them; to get them, build this repository from source. Updates are looked up in this repository too, so the original never replaces it.
+A fork of [LeBlach/RustMoments](https://github.com/LeBlach/RustMoments) with a few additions. The download links on this page lead to this fork, and it updates itself from here, so the original never replaces it. Both use the same folders and settings, so keep only one of them installed.
 
 - **SteelSeries mouse settings.** DPI levels, polling rate and lighting for the Aerox 3 Wireless, without SteelSeries GG. Works over the 2.4 GHz receiver or a cable, not Bluetooth. Nothing is sent while GG is running. The protocol comes from [rivalcfg](https://github.com/flozz/rivalcfg).
 - **Stretched 16:9 clips.** Playing full screen at a narrow resolution such as 4:3 is recorded the way it looks on screen. Existing narrow clips can be converted from the right-click menu or automatically; the originals stay.
@@ -81,7 +81,7 @@ A fork of [LeBlach/RustMoments](https://github.com/LeBlach/RustMoments) with a f
 
 ## Getting started
 
-1. Download and run **[RustMoments-Setup.exe](https://github.com/LeBlach/RustMoments/releases/latest/download/RustMoments-Setup.exe)**. Administrator rights are not needed.
+1. Download and run **[RustMoments-Setup.exe](https://github.com/BulentAy/RustMoments/releases/latest/download/RustMoments-Setup.exe)**. Administrator rights are not needed.
 2. Start a game.
 3. Press <kbd>Alt</kbd> + <kbd>F10</kbd> when something happens. The clip appears in the RustMoments window.
 
@@ -149,7 +149,7 @@ Four: a mix that every player can play, plus separate tracks for the game, voice
 You need a recent stable [Rust](https://rustup.rs) toolchain on Windows.
 
 ```powershell
-git clone https://github.com/LeBlach/RustMoments.git
+git clone https://github.com/BulentAy/RustMoments.git
 cd RustMoments
 cargo build --release
 cargo test --lib
